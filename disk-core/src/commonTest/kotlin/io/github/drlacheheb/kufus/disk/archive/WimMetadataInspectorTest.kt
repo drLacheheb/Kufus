@@ -59,6 +59,32 @@ class WimMetadataInspectorTest {
         corrupt.architecture.shouldBeNull()
     }
 
+    @Test
+    fun classifiesLegacyWindowsVersionsAndFormatsDisplayNames() {
+        val cases =
+            listOf(
+                Triple(0, 6002, "Windows Vista"),
+                Triple(1, 7601, "Windows 7"),
+                Triple(2, 9200, "Windows 8"),
+                Triple(3, 9600, "Windows 8.1"),
+            )
+        cases.forEach { (minor, build, expectedLabel) ->
+            val xml =
+                "<WIM><IMAGE INDEX=\"1\"><WINDOWS><ARCH>9</ARCH>" +
+                    "<VERSION><MAJOR>6</MAJOR><MINOR>$minor</MINOR><BUILD>$build</BUILD></VERSION>" +
+                    "</WINDOWS></IMAGE></WIM>"
+            val desc = WimMetadataInspector.inspect(TestBytesReader(buildSyntheticWimWithXml(encodeUtf16LeWithBom(xml))))
+            desc.versionFamily shouldBe WindowsVersionFamily.WINDOWS_LEGACY
+            desc.minorVersion shouldBe minor
+            desc.buildNumber shouldBe build
+            WimMetadataInspector.formatDisplayName(desc.versionFamily, desc.minorVersion) shouldBe expectedLabel
+        }
+        WimMetadataInspector.formatDisplayName(WindowsVersionFamily.WINDOWS_10, 0) shouldBe "Windows 10"
+        WimMetadataInspector.formatDisplayName(WindowsVersionFamily.WINDOWS_11, 0) shouldBe "Windows 11"
+        WimMetadataInspector.formatDisplayName(WindowsVersionFamily.WINDOWS_LEGACY, null) shouldBe "Windows (Legacy)"
+        WimMetadataInspector.formatDisplayName(WindowsVersionFamily.UNKNOWN, null).shouldBeNull()
+    }
+
     private fun buildSyntheticWimWithXml(xmlBytes: ByteArray): ByteArray {
         val headerSize = 208
         val out = ByteArray(headerSize + xmlBytes.size)

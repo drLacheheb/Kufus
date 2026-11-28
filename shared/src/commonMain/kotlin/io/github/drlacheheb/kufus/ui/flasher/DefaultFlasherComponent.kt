@@ -257,16 +257,24 @@ class DefaultFlasherComponent(
         val nextConfirmState: FlashOperationState =
             if (current.isWindowsIsoSelected) {
                 val versionFamily = current.inspectedImage?.windowsMetadata?.versionFamily ?: WindowsVersionFamily.UNKNOWN
-                FlashOperationState.ConfirmingWindows(
-                    options =
-                        WindowsUserExperienceOptions(
-                            bypassSystemRequirements = versionFamily != WindowsVersionFamily.WINDOWS_10,
-                        ),
-                    ejectAfterWrite = true,
-                    defaultUsername = hostUserEnvironment.defaultUsername,
-                    defaultLocaleTag = hostUserEnvironment.defaultLocaleTag,
-                    versionFamily = versionFamily,
-                )
+                if (versionFamily == WindowsVersionFamily.WINDOWS_LEGACY) {
+                    FlashOperationState.Confirming(
+                        verifyAfterWrite = false,
+                        ejectAfterWrite = true,
+                        windowsOptions = WindowsUserExperienceOptions.Disabled,
+                    )
+                } else {
+                    FlashOperationState.ConfirmingWindows(
+                        options =
+                            WindowsUserExperienceOptions(
+                                bypassSystemRequirements = versionFamily != WindowsVersionFamily.WINDOWS_10,
+                            ),
+                        ejectAfterWrite = true,
+                        defaultUsername = hostUserEnvironment.defaultUsername,
+                        defaultLocaleTag = hostUserEnvironment.defaultLocaleTag,
+                        versionFamily = versionFamily,
+                    )
+                }
             } else {
                 FlashOperationState.Confirming(verifyAfterWrite = true, ejectAfterWrite = true)
             }

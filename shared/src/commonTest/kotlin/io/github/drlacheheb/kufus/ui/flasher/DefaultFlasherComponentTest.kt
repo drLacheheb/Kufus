@@ -14,6 +14,7 @@ import io.github.drlacheheb.kufus.disk.model.PartitionScheme
 import io.github.drlacheheb.kufus.disk.model.UsbDrive
 import io.github.drlacheheb.kufus.disk.model.WindowsFlashRequest
 import io.github.drlacheheb.kufus.disk.model.WindowsIsoMetadata
+import io.github.drlacheheb.kufus.disk.model.WindowsUserExperienceOptions
 import io.github.drlacheheb.kufus.disk.model.WindowsVersionFamily
 import io.github.drlacheheb.kufus.disk.model.WorkerEvent
 import io.github.drlacheheb.kufus.domain.repository.DiskRepository
@@ -620,6 +621,66 @@ class DefaultFlasherComponentTest {
             confirm.versionFamily shouldBe WindowsVersionFamily.WINDOWS_10
             confirm.options.bypassSystemRequirements shouldBe false
             confirm.options.bypassMicrosoftAccount shouldBe true
+        }
+
+    @Test
+    fun legacyWindows7IsoDefaultsToMbrAndSkipsUserExperienceDialog() =
+        runTest {
+            val testDispatcher = StandardTestDispatcher(testScheduler)
+            val usbDrive = UsbDrive(id = "/dev/sdb", name = "sdb", model = "SanDisk 16G", sizeBytes = 16_000_000_000L)
+            val win7Meta =
+                WindowsIsoMetadata(
+                    volumeLabel = "GSP1RMCPRXFRER",
+                    installImagePath = "sources/install.wim",
+                    installImageSizeBytes = 2_800_000_000L,
+                    largestFileBytes = 2_800_000_000L,
+                    totalPayloadBytes = 3_200_000_000L,
+                    versionFamily = WindowsVersionFamily.WINDOWS_LEGACY,
+                    minorVersion = 1,
+                    buildNumber = 7601,
+                )
+            val win7Iso = ImageInfo("/Win7_SP1_x64.iso", 3_300_000_000L, ImageFormat.WINDOWS_ISO, windowsMetadata = win7Meta)
+            var capturedWinRequest: WindowsFlashRequest? = null
+            val component =
+                DefaultFlasherComponent(
+                    componentContext = DefaultComponentContext(lifecycle = LifecycleRegistry()),
+                    diskRepository =
+                        object : DiskRepository {
+                            override suspend fun listUsbDrives(): Result<List<UsbDrive>> = Result.success(listOf(usbDrive))
+                        },
+                    imageRepository = ImageRepository { Result.success(win7Iso) },
+                    flashRepository =
+                        object : FlashRepository {
+                            override fun flashImage(request: FlashRequest): Flow<WorkerEvent> = error("unused")
+
+                            override fun flashWindowsIso(request: WindowsFlashRequest): Flow<WorkerEvent> {
+                                capturedWinRequest = request
+                                return MutableSharedFlow()
+                            }
+                        },
+                    hostOs = HostOsKind.LINUX,
+                    mainContext = testDispatcher,
+                )
+
+            component.onSelectImagePath("/Win7_SP1_x64.iso")
+            advanceUntilIdle()
+
+            component.state.value.formatOptions.partitionScheme shouldBe PartitionScheme.MBR
+            component.state.value.formatOptions.filesystem shouldBe FilesystemType.FAT32
+
+            component.onRequestFlash()
+            component.state.value.flashState shouldBe
+                FlashOperationState.Confirming(
+                    verifyAfterWrite = false,
+                    ejectAfterWrite = true,
+                    windowsOptions = WindowsUserExperienceOptions.Disabled,
+                )
+
+            component.onConfirmFlash()
+            advanceUntilIdle()
+            val req = requireNotNull(capturedWinRequest)
+            req.partitionScheme shouldBe PartitionScheme.MBR
+            req.userExperience shouldBe WindowsUserExperienceOptions.Disabled
         }
 
     @Test

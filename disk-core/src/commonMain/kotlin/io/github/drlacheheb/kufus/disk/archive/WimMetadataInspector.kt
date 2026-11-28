@@ -16,6 +16,8 @@ private const val WIM_ARCH_AMD64 = 9
 private const val WIM_ARCH_ARM64 = 12
 private const val WIN10_MIN_BUILD = 10_240
 private const val WIN11_MIN_BUILD = 22_000
+private const val LEGACY_MIN_MAJOR = 6
+private const val LEGACY_MAX_MAJOR = 9
 private const val BYTE_MASK = 0xFF
 private const val UTF16LE_BOM_0 = 0xFF
 private const val UTF16LE_BOM_1 = 0xFE
@@ -23,11 +25,13 @@ private const val UTF16LE_BOM_1 = 0xFE
 private val wimFileMagic = byteArrayOf('M'.code.toByte(), 'S'.code.toByte(), 'W'.code.toByte(), 'I'.code.toByte(), 'M'.code.toByte(), 0, 0, 0)
 private val archRegex = Regex("""<ARCH>\s*(\d+)\s*</ARCH>""", RegexOption.IGNORE_CASE)
 private val majorRegex = Regex("""<MAJOR>\s*(\d+)\s*</MAJOR>""", RegexOption.IGNORE_CASE)
+private val minorRegex = Regex("""<MINOR>\s*(\d+)\s*</MINOR>""", RegexOption.IGNORE_CASE)
 private val buildRegex = Regex("""<BUILD>\s*(\d+)\s*</BUILD>""", RegexOption.IGNORE_CASE)
 private val languageRegex = Regex("""<LANGUAGE>\s*([A-Za-z0-9_-]+)\s*</LANGUAGE>""", RegexOption.IGNORE_CASE)
 
 data class WimImageDescriptor(
     val versionFamily: WindowsVersionFamily = WindowsVersionFamily.UNKNOWN,
+    val minorVersion: Int? = null,
     val buildNumber: Int? = null,
     val architecture: WindowsArchitecture? = null,
     val defaultLanguage: String? = null,
@@ -64,6 +68,7 @@ object WimMetadataInspector {
 
     internal fun parseWimXml(xmlText: String): WimImageDescriptor {
         val major = firstGroupValue(majorRegex, xmlText)?.toIntOrNull()
+        val minor = firstGroupValue(minorRegex, xmlText)?.toIntOrNull()
         val build = firstGroupValue(buildRegex, xmlText)?.toIntOrNull()
         val archCode = firstGroupValue(archRegex, xmlText)?.toIntOrNull()
         val language = firstGroupValue(languageRegex, xmlText)?.replace('_', '-')
@@ -77,11 +82,30 @@ object WimMetadataInspector {
         val family = classifyVersionFamily(major, build)
         return WimImageDescriptor(
             versionFamily = family,
+            minorVersion = minor,
             buildNumber = build,
             architecture = architecture,
             defaultLanguage = language,
         )
     }
+
+    fun formatDisplayName(
+        versionFamily: WindowsVersionFamily,
+        minorVersion: Int?,
+    ): String? =
+        when (versionFamily) {
+            WindowsVersionFamily.WINDOWS_11 -> "Windows 11"
+            WindowsVersionFamily.WINDOWS_10 -> "Windows 10"
+            WindowsVersionFamily.WINDOWS_LEGACY ->
+                when (minorVersion) {
+                    0 -> "Windows Vista"
+                    1 -> "Windows 7"
+                    2 -> "Windows 8"
+                    3 -> "Windows 8.1"
+                    else -> "Windows (Legacy)"
+                }
+            WindowsVersionFamily.UNKNOWN -> null
+        }
 
     private fun firstGroupValue(
         regex: Regex,
@@ -99,6 +123,7 @@ object WimMetadataInspector {
             major == null || build == null -> WindowsVersionFamily.UNKNOWN
             major > 10 || (major == 10 && build >= WIN11_MIN_BUILD) -> WindowsVersionFamily.WINDOWS_11
             major == 10 && build >= WIN10_MIN_BUILD -> WindowsVersionFamily.WINDOWS_10
+            major in LEGACY_MIN_MAJOR..LEGACY_MAX_MAJOR -> WindowsVersionFamily.WINDOWS_LEGACY
             else -> WindowsVersionFamily.UNKNOWN
         }
 

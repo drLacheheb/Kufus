@@ -12,6 +12,7 @@ import io.github.drlacheheb.kufus.disk.model.ImageFormat
 import io.github.drlacheheb.kufus.disk.model.ImageInfo
 import io.github.drlacheheb.kufus.disk.model.PartitionScheme
 import io.github.drlacheheb.kufus.disk.model.UsbDrive
+import io.github.drlacheheb.kufus.disk.model.WindowsVersionFamily
 import io.github.drlacheheb.kufus.disk.model.WorkerEvent
 
 private const val MAX_OPERATION_LOG_ENTRIES = 100
@@ -33,12 +34,17 @@ internal object FlasherStateReducer {
         val cleanLabel = resolveWindowsVolumeLabel(meta?.volumeLabel, nextFs)
         val validClusters = supportedClusterSizes(nextFs)
         val nextCluster = current.formatOptions.clusterSizeBytes?.takeIf { it in validClusters }
+        val preferLegacyMbr =
+            meta?.versionFamily == WindowsVersionFamily.WINDOWS_LEGACY &&
+                (meta.minorVersion == 0 || meta.minorVersion == 1)
+        val nextScheme = if (preferLegacyMbr) PartitionScheme.MBR else current.formatOptions.partitionScheme
         return current.copy(
             inspectedImage = info,
             isInspectingImage = false,
             imageErrorMessage = null,
             formatOptions =
                 current.formatOptions.copy(
+                    partitionScheme = nextScheme,
                     filesystem = nextFs,
                     volumeLabel = cleanLabel,
                     isVolumeLabelUserEdited = false,

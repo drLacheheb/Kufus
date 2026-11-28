@@ -48,6 +48,7 @@ enum class WindowsArchitecture(
 enum class WindowsVersionFamily {
     WINDOWS_11,
     WINDOWS_10,
+    WINDOWS_LEGACY,
     UNKNOWN,
 }
 
@@ -62,6 +63,7 @@ data class WindowsIsoMetadata(
     val isWimSplittable: Boolean = false,
     val hasExistingUnattendXml: Boolean = false,
     val versionFamily: WindowsVersionFamily = WindowsVersionFamily.UNKNOWN,
+    val minorVersion: Int? = null,
     val buildNumber: Int? = null,
     val architecture: WindowsArchitecture = WindowsArchitecture.AMD64,
     val defaultLanguage: String? = null,
@@ -117,7 +119,19 @@ data class WindowsUserExperienceOptions(
     val disableBitLocker: Boolean = false,
     val localAccountUsername: String? = null,
     val regionalLocaleTag: String? = null,
-)
+) {
+    companion object {
+        val Disabled =
+            WindowsUserExperienceOptions(
+                bypassSystemRequirements = false,
+                bypassMicrosoftAccount = false,
+                disableDataCollection = false,
+                disableBitLocker = false,
+                localAccountUsername = null,
+                regionalLocaleTag = null,
+            )
+    }
+}
 
 data class FormatRequest(
     val deviceId: String,

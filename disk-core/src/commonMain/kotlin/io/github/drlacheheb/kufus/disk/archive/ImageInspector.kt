@@ -149,6 +149,7 @@ private fun extractWindowsMetadataIfInstaller(
         isWimSplittable = splittable,
         hasExistingUnattendXml = hasUnattend,
         versionFamily = wimDescriptor.versionFamily,
+        minorVersion = wimDescriptor.minorVersion,
         buildNumber = wimDescriptor.buildNumber,
         architecture = architecture,
         defaultLanguage = wimDescriptor.defaultLanguage,
