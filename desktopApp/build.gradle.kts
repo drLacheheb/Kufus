@@ -115,74 +115,79 @@ fun computeMonotonicLinuxRelease(version: String): String {
     }
 }
 
-fun extractMainWxsFromJmod(javaHomeDir: File): String {
-    val jmodFile = File(javaHomeDir, "jmods/jdk.jpackage.jmod")
-    require(jmodFile.isFile) { "Expected jpackage jmod at ${jmodFile.absolutePath}" }
-    jmodFile.inputStream().buffered().use { raw ->
-        // JMOD files begin with a 4-byte magic/version header ("JM\x01\x00") before the ZIP stream.
-        val header = ByteArray(4)
-        require(raw.read(header) == 4 && header[0] == 'J'.code.toByte() && header[1] == 'M'.code.toByte()) {
-            "Unexpected JMOD header in ${jmodFile.absolutePath}"
-        }
-        ZipInputStream(raw).use { zis ->
-            while (true) {
-                val entry = zis.nextEntry ?: break
-                if (entry.name.endsWith("/resources/main.wxs")) {
-                    return zis.readBytes().toString(Charsets.UTF_8)
+object MsiWxsPatcher {
+    fun extractMainWxsFromJmod(javaHomeDir: File): String {
+        val jmodFile = File(javaHomeDir, "jmods/jdk.jpackage.jmod")
+        require(jmodFile.isFile) { "Expected jpackage jmod at ${jmodFile.absolutePath}" }
+        jmodFile.inputStream().buffered().use { raw ->
+            // JMOD files begin with a 4-byte magic/version header ("JM\x01\x00") before the ZIP stream.
+            val header = ByteArray(4)
+            require(raw.read(header) == 4 && header[0] == 'J'.code.toByte() && header[1] == 'M'.code.toByte()) {
+                "Unexpected JMOD header in ${jmodFile.absolutePath}"
+            }
+            ZipInputStream(raw).use { zis ->
+                while (true) {
+                    val entry = zis.nextEntry ?: break
+                    if (entry.name.endsWith("/resources/main.wxs")) {
+                        return zis.readBytes().toString(Charsets.UTF_8)
+                    }
                 }
             }
         }
+        error("Could not find main.wxs inside ${jmodFile.absolutePath}")
     }
-    error("Could not find main.wxs inside ${jmodFile.absolutePath}")
-}
 
-fun patchWxsForSameVersionUpgrades(wxsContent: String): String {
-    // Enable AllowSameVersionUpgrades="yes" on MajorUpgrade tags that do not already set AllowDowngrades="yes"
-    // (WiX v3 forbids setting both AllowDowngrades="yes" and AllowSameVersionUpgrades="yes" — CNDL1136).
-    val majorUpgradeRegex = Regex("<MajorUpgrade\\b([^>]*?)(/?)>")
-    var patched =
-        majorUpgradeRegex.replace(wxsContent) { match ->
-            val attrs = match.groupValues[1]
-            val slash = match.groupValues[2]
-            if (attrs.contains(Regex("""AllowDowngrades\s*=\s*"yes"""", RegexOption.IGNORE_CASE))) {
-                match.value
-            } else if (attrs.contains(Regex("""AllowSameVersionUpgrades\s*=""", RegexOption.IGNORE_CASE))) {
-                val updated =
-                    attrs.replace(
-                        Regex("""AllowSameVersionUpgrades\s*=\s*"[^"]*"""", RegexOption.IGNORE_CASE),
-                        """AllowSameVersionUpgrades="yes"""",
-                    )
-                "<MajorUpgrade$updated$slash>"
-            } else {
-                val trimmed = attrs.trimEnd()
-                """<MajorUpgrade$trimmed AllowSameVersionUpgrades="yes" $slash>"""
-            }
-        }
-
-    // Fallback for JDK templates that use <UpgradeVersion ... Maximum="$(var.JpAppVersion)" ... IncludeMaximum="no" />.
-    if (patched == wxsContent) {
-        val upgradeVersionRegex = Regex("<UpgradeVersion\\b([^>]*Maximum\\s*=\\s*\"\\$\\(var\\.JpAppVersion\\)\"[^>]*?)(/?)>")
-        patched =
-            upgradeVersionRegex.replace(wxsContent) { match ->
+    fun patchWxsForSameVersionUpgrades(wxsContent: String): String {
+        // Enable AllowSameVersionUpgrades="yes" on MajorUpgrade tags that do not already set AllowDowngrades="yes"
+        // or Disallow="yes" (WiX v3 forbids incompatible combinations such as CNDL1136).
+        val majorUpgradeRegex = Regex("<MajorUpgrade\\b([^>]*?)(/?)>")
+        var patched =
+            majorUpgradeRegex.replace(wxsContent) { match ->
                 val attrs = match.groupValues[1]
                 val slash = match.groupValues[2]
-                val updated =
-                    if (attrs.contains(Regex("""IncludeMaximum\s*=""", RegexOption.IGNORE_CASE))) {
+                val hasIncompatibleAttr =
+                    attrs.contains(Regex("""AllowDowngrades\s*=\s*"yes"""", RegexOption.IGNORE_CASE)) ||
+                        attrs.contains(Regex("""Disallow\s*=\s*"yes"""", RegexOption.IGNORE_CASE))
+                if (hasIncompatibleAttr) {
+                    match.value
+                } else if (attrs.contains(Regex("""AllowSameVersionUpgrades\s*=""", RegexOption.IGNORE_CASE))) {
+                    val updated =
                         attrs.replace(
-                            Regex("""IncludeMaximum\s*=\s*"no"""", RegexOption.IGNORE_CASE),
-                            """IncludeMaximum="yes"""",
+                            Regex("""AllowSameVersionUpgrades\s*=\s*"[^"]*"""", RegexOption.IGNORE_CASE),
+                            """AllowSameVersionUpgrades="yes"""",
                         )
-                    } else {
-                        """${attrs.trimEnd()} IncludeMaximum="yes" """
-                    }
-                "<UpgradeVersion$updated$slash>"
+                    "<MajorUpgrade$updated$slash>"
+                } else {
+                    val trimmed = attrs.trimEnd()
+                    """<MajorUpgrade$trimmed AllowSameVersionUpgrades="yes" $slash>"""
+                }
             }
-    }
 
-    require(patched != wxsContent) {
-        "Unable to patch main.wxs for same-version MSI upgrades; inspect JDK jpackage main.wxs template."
+        // Fallback for JDK templates that use <UpgradeVersion ... Maximum="$(var.JpAppVersion)" ... IncludeMaximum="no" />.
+        if (patched == wxsContent) {
+            val upgradeVersionRegex = Regex("<UpgradeVersion\\b([^>]*Maximum\\s*=\\s*\"\\$\\(var\\.JpAppVersion\\)\"[^>]*?)(/?)>")
+            patched =
+                upgradeVersionRegex.replace(wxsContent) { match ->
+                    val attrs = match.groupValues[1]
+                    val slash = match.groupValues[2]
+                    val updated =
+                        if (attrs.contains(Regex("""IncludeMaximum\s*=""", RegexOption.IGNORE_CASE))) {
+                            attrs.replace(
+                                Regex("""IncludeMaximum\s*=\s*"no"""", RegexOption.IGNORE_CASE),
+                                """IncludeMaximum="yes"""",
+                            )
+                        } else {
+                            """${attrs.trimEnd()} IncludeMaximum="yes" """
+                        }
+                    "<UpgradeVersion$updated$slash>"
+                }
+        }
+
+        require(patched != wxsContent) {
+            "Unable to patch main.wxs for same-version MSI upgrades; inspect JDK jpackage main.wxs template."
+        }
+        return patched
     }
-    return patched
 }
 val workerBinRoot = rootProject.layout.projectDirectory.dir("worker-cli/build/bin")
 val workerDebugDir = workerBinRoot.dir("${targetWorker.kotlinNativeTarget}/debugExecutable")
@@ -406,21 +411,20 @@ afterEvaluate {
                         val line = originalLines[lineIdx]
                         when {
                             line == "--resource-dir" && lineIdx + 1 < originalLines.size ->
-                                originalLines[lineIdx + 1].trim('"')
+                                originalLines[lineIdx + 1].trim('"').replace("\\\\", "\\")
                             line.startsWith("--resource-dir=") ->
-                                line.removePrefix("--resource-dir=").trim('"')
+                                line.removePrefix("--resource-dir=").trim('"').replace("\\\\", "\\")
                             else -> null
                         }
                     }
-                existingResourceDirPath?.let(::File)?.takeIf { it.isDirectory }?.listFiles()?.forEach { file ->
-                    if (file.isFile) {
-                        file.copyTo(customResourceDir.resolve(file.name), overwrite = true)
-                    }
+                val existingResourceDir = existingResourceDirPath?.let(::File)
+                if (existingResourceDir != null && existingResourceDir.isDirectory) {
+                    existingResourceDir.copyRecursively(customResourceDir, overwrite = true)
                 }
 
                 val jdkHomeDir = File(javaHome.get())
-                val rawMainWxs = extractMainWxsFromJmod(jdkHomeDir)
-                val patchedMainWxs = patchWxsForSameVersionUpgrades(rawMainWxs)
+                val rawMainWxs = MsiWxsPatcher.extractMainWxsFromJmod(jdkHomeDir)
+                val patchedMainWxs = MsiWxsPatcher.patchWxsForSameVersionUpgrades(rawMainWxs)
                 customResourceDir.resolve("main.wxs").writeText(patchedMainWxs, Charsets.UTF_8)
 
                 val patchedLines = mutableListOf<String>()

@@ -151,6 +151,15 @@ fun isArchiveOrPortableAsset(fileName: String): Boolean {
     return lower.endsWith(".zip") || lower.endsWith(".tar.gz") || lower.endsWith(".appimage")
 }
 
+fun shouldCloseAppAfterLaunchingUpdate(
+    hostOs: HostOsKind,
+    fileName: String,
+): Boolean {
+    if (hostOs != HostOsKind.WINDOWS) return false
+    val lower = fileName.lowercase()
+    return lower.endsWith(".msi") || lower.endsWith(".exe")
+}
+
 fun formatReleaseNotesSummary(
     markdown: String,
     maxLines: Int = 10,

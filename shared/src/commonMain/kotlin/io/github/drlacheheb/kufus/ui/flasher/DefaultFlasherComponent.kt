@@ -32,6 +32,7 @@ import io.github.drlacheheb.kufus.domain.repository.UpdateRepository
 import io.github.drlacheheb.kufus.domain.update.AppVersion
 import io.github.drlacheheb.kufus.domain.update.UpdateCheckResult
 import io.github.drlacheheb.kufus.domain.update.UpdateDownloadProgress
+import io.github.drlacheheb.kufus.domain.update.shouldCloseAppAfterLaunchingUpdate
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -512,6 +513,7 @@ class DefaultFlasherComponent(
     override fun onDownloadUpdate() {
         val available = _state.value.updateState as? AppUpdateState.Available ?: return
         val asset = available.recommendedAsset ?: return
+        updateCheckJob?.cancel()
         updateDownloadJob?.cancel()
         _state.update {
             it.copy(
@@ -562,11 +564,28 @@ class DefaultFlasherComponent(
     }
 
     override fun onInstallDownloadedUpdate() {
-        val ready = _state.value.updateState as? AppUpdateState.ReadyToInstall ?: return
+        val current = _state.value
+        if (current.isFlashing) return
+        val ready = current.updateState as? AppUpdateState.ReadyToInstall ?: return
+        if (ready.isLaunching) return
+        _state.update { it.copy(updateState = ready.copy(isLaunching = true)) }
+        val hostOs = current.hostOs
         scope.launch {
             updateRepository
-                .launchUpdateArtifact(ready.filePath, _state.value.hostOs)
-                .onFailure { error ->
+                .launchUpdateArtifact(ready.filePath, hostOs)
+                .onSuccess {
+                    val shouldClose = shouldCloseAppAfterLaunchingUpdate(hostOs, ready.asset.name)
+                    _state.update { latest ->
+                        val currentReady = latest.updateState as? AppUpdateState.ReadyToInstall ?: return@update latest
+                        latest.copy(
+                            updateState =
+                                currentReady.copy(
+                                    isLaunching = false,
+                                    closeAppRequested = shouldClose,
+                                ),
+                        )
+                    }
+                }.onFailure { error ->
                     _state.update {
                         it.copy(updateState = AppUpdateState.Error(error.message ?: "Failed to launch installer."))
                     }
@@ -597,13 +616,15 @@ class DefaultFlasherComponent(
                 is AppUpdateState.UpToDate -> current.fallbackStableRelease?.htmlUrl.orEmpty()
                 else -> RELEASES_FALLBACK_URL
             }.ifBlank { RELEASES_FALLBACK_URL }
-        updateRepository
-            .openReleasePage(url)
-            .onFailure { error ->
-                _state.update {
-                    it.copy(updateState = AppUpdateState.Error(error.message ?: "Could not open release page."))
+        scope.launch {
+            updateRepository
+                .openReleasePage(url)
+                .onFailure { error ->
+                    _state.update {
+                        it.copy(updateState = AppUpdateState.Error(error.message ?: "Could not open release page."))
+                    }
                 }
-            }
+        }
     }
 
     private fun checkForUpdatesInternal(silent: Boolean) {

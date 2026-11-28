@@ -26,7 +26,7 @@ interface UpdateRepository {
         hostOs: HostOsKind,
     ): Result<Unit>
 
-    fun openReleasePage(url: String): Result<Unit>
+    suspend fun openReleasePage(url: String): Result<Unit>
 
     data object NoOp : UpdateRepository {
         override suspend fun checkForUpdates(
@@ -45,6 +45,6 @@ interface UpdateRepository {
             hostOs: HostOsKind,
         ): Result<Unit> = Result.failure(IllegalStateException("Update launch is unavailable."))
 
-        override fun openReleasePage(url: String): Result<Unit> = Result.failure(IllegalStateException("Browser launch is unavailable."))
+        override suspend fun openReleasePage(url: String): Result<Unit> = Result.failure(IllegalStateException("Browser launch is unavailable."))
     }
 }

@@ -159,6 +159,13 @@ fun FlasherContent(
         }
     }
 
+    val readyToInstall = uiState.updateState as? AppUpdateState.ReadyToInstall
+    LaunchedEffect(readyToInstall?.closeAppRequested) {
+        if (readyToInstall?.closeAppRequested == true) {
+            actions.onCloseApp()
+        }
+    }
+
     Surface(
         color = palette.background,
         contentColor = palette.onSurface,
@@ -329,6 +336,7 @@ private fun FlasherModalDialogs(
         RufusAboutDialog(
             updateState = uiState.updateState,
             includePreReleases = uiState.includePreReleaseUpdates,
+            isFlashing = uiState.isFlashing,
             onToggleIncludePreReleases = actions.onToggleIncludePreReleaseUpdates,
             onCheckForUpdates = actions.onCheckForUpdates,
             onDownloadUpdate = actions.onDownloadUpdate,

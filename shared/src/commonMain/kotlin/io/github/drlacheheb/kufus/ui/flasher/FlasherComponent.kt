@@ -131,6 +131,8 @@ sealed interface AppUpdateState {
         val asset: ReleaseAsset,
         val filePath: String,
         val sha256Verified: Boolean,
+        val isLaunching: Boolean = false,
+        val closeAppRequested: Boolean = false,
     ) : AppUpdateState
 
     @Immutable

@@ -16,12 +16,17 @@ import io.github.drlacheheb.kufus.domain.update.selectBestAsset
 import io.github.drlacheheb.kufus.domain.update.selectBestRelease
 import io.github.drlacheheb.kufus.domain.update.selectLatestStableRelease
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.awt.Desktop
 import java.io.File
@@ -38,14 +43,18 @@ import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.PosixFilePermissions
 import java.security.MessageDigest
 import java.time.Duration
+import java.util.concurrent.CompletionException
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
-private const val DEFAULT_RELEASES_API_URL = "https://api.github.com/repos/drlacheheb/Kufus/releases?per_page=15"
+private const val DEFAULT_RELEASES_API_URL = "https://api.github.com/repos/drlacheheb/Kufus/releases?per_page=50"
 private const val HTTP_OK = 200
 private const val CONNECT_TIMEOUT_SECONDS = 15L
 private const val REQUEST_TIMEOUT_SECONDS = 20L
 private const val DOWNLOAD_TIMEOUT_MINUTES = 10L
 private const val DOWNLOAD_BUFFER_BYTES = 64 * 1024
 private const val PROGRESS_EMIT_INTERVAL_MS = 100L
+private val INNO_UNINSTALLER_REGEX = Regex("""^unins\d{3}\.exe$""", RegexOption.IGNORE_CASE)
 
 class GitHubUpdateRepository(
     private val releasesApiUrl: String = DEFAULT_RELEASES_API_URL,
@@ -102,15 +111,17 @@ class GitHubUpdateRepository(
             val downloadDir = downloadDirProvider()
             downloadDir.mkdirs()
             val safeName = sanitizeAssetFileName(asset.name)
-            val partFile = File(downloadDir, "$safeName.part")
             val finalFile = File(downloadDir, safeName)
+            var partFile: File? = null
 
             try {
+                val tempPart = Files.createTempFile(downloadDir.toPath(), "$safeName.", ".part").toFile()
+                partFile = tempPart
                 val computedSha256 =
                     streamDownloadWithSha256(
                         url = asset.downloadUrl,
                         expectedSize = asset.sizeBytes,
-                        destinationPart = partFile,
+                        destinationPart = tempPart,
                         onProgress = { downloaded, total ->
                             emit(UpdateDownloadProgress.Downloading(downloaded, total))
                         },
@@ -119,16 +130,16 @@ class GitHubUpdateRepository(
                 emit(UpdateDownloadProgress.VerifyingChecksum)
                 val verified = verifyAgainstChecksums(release, asset.name, computedSha256)
                 Files.move(
-                    partFile.toPath(),
+                    tempPart.toPath(),
                     finalFile.toPath(),
                     StandardCopyOption.REPLACE_EXISTING,
                 )
                 emit(UpdateDownloadProgress.ReadyToInstall(filePath = finalFile.absolutePath, sha256Verified = verified))
             } catch (e: CancellationException) {
-                partFile.delete()
+                partFile?.let { Files.deleteIfExists(it.toPath()) }
                 throw e
             } catch (e: Exception) {
-                partFile.delete()
+                partFile?.let { Files.deleteIfExists(it.toPath()) }
                 emit(UpdateDownloadProgress.Failed(e.message ?: "Failed to download update."))
             }
         }.flowOn(Dispatchers.IO)
@@ -142,25 +153,27 @@ class GitHubUpdateRepository(
                 val file = File(filePath)
                 require(file.isFile) { "Downloaded update file not found: $filePath" }
                 when (hostOs) {
-                    HostOsKind.WINDOWS -> launchWindowsArtifact(file)
+                    HostOsKind.WINDOWS -> startDetachedProcess(buildWindowsLaunchCommand(file))
                     HostOsKind.MACOS -> startDetachedProcess(listOf("open", file.absolutePath))
                     HostOsKind.LINUX -> launchLinuxArtifact(file)
                 }
             }
         }
 
-    override fun openReleasePage(url: String): Result<Unit> =
-        runCatching {
-            require(isTrustedGitHubDownloadUrl(url)) { "Refused untrusted release URL: $url" }
-            val uri = URI(url)
-            if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.BROWSE)) {
-                Desktop.getDesktop().browse(uri)
-            } else {
-                val os = System.getProperty("os.name").orEmpty().lowercase()
-                when {
-                    os.contains("win") -> startDetachedProcess(listOf("rundll32", "url.dll,FileProtocolHandler", url))
-                    os.contains("mac") -> startDetachedProcess(listOf("open", url))
-                    else -> startDetachedProcess(listOf("xdg-open", url))
+    override suspend fun openReleasePage(url: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                require(isTrustedGitHubDownloadUrl(url)) { "Refused untrusted release URL: $url" }
+                val uri = URI(url)
+                if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.BROWSE)) {
+                    Desktop.getDesktop().browse(uri)
+                } else {
+                    val os = System.getProperty("os.name").orEmpty().lowercase()
+                    when {
+                        os.contains("win") -> startDetachedProcess(listOf("rundll32", "url.dll,FileProtocolHandler", url))
+                        os.contains("mac") -> startDetachedProcess(listOf("open", url))
+                        else -> startDetachedProcess(listOf("xdg-open", url))
+                    }
                 }
             }
         }
@@ -178,25 +191,58 @@ class GitHubUpdateRepository(
                 .timeout(Duration.ofMinutes(DOWNLOAD_TIMEOUT_MINUTES))
                 .GET()
                 .build()
-        val response = httpClient.send(request, HttpResponse.BodyHandlers.ofInputStream())
+        val response = sendAsyncInputStream(request)
         if (response.statusCode() != HTTP_OK) {
-            response.body().close()
+            runCatching { response.body().close() }
             throw IOException("Download failed with HTTP ${response.statusCode()}.")
         }
         val contentLength = response.headers().firstValueAsLong("Content-Length").orElse(expectedSize)
         val digest = MessageDigest.getInstance("SHA-256")
         response.body().use { input ->
-            destinationPart.outputStream().buffered().use { output ->
-                copyWithDigest(
-                    input = input,
-                    output = output,
-                    digest = digest,
-                    contentLength = contentLength,
-                    onProgress = onProgress,
-                )
-            }
+            streamInputWithCancelClose(
+                input = input,
+                destinationPart = destinationPart,
+                digest = digest,
+                contentLength = contentLength,
+                onProgress = onProgress,
+            )
         }
         return digest.digest().joinToString("") { byte -> "%02x".format(byte) }
+    }
+
+    private suspend fun streamInputWithCancelClose(
+        input: InputStream,
+        destinationPart: File,
+        digest: MessageDigest,
+        contentLength: Long,
+        onProgress: suspend (Long, Long) -> Unit,
+    ) {
+        coroutineScope {
+            val cancelWatcher =
+                launch(start = CoroutineStart.UNDISPATCHED) {
+                    try {
+                        awaitCancellation()
+                    } finally {
+                        runCatching { input.close() }
+                    }
+                }
+            try {
+                destinationPart.outputStream().buffered().use { output ->
+                    copyWithDigest(
+                        input = input,
+                        output = output,
+                        digest = digest,
+                        contentLength = contentLength,
+                        onProgress = onProgress,
+                    )
+                }
+            } catch (e: IOException) {
+                currentCoroutineContext().ensureActive()
+                throw e
+            } finally {
+                cancelWatcher.cancel()
+            }
+        }
     }
 
     private suspend fun copyWithDigest(
@@ -224,23 +270,25 @@ class GitHubUpdateRepository(
         }
     }
 
-    private fun verifyAgainstChecksums(
+    private suspend fun verifyAgainstChecksums(
         release: AppRelease,
         assetName: String,
         actualSha256: String,
     ): Boolean {
         val checksumsUrl = release.checksumsUrl ?: return false
-        if (!isTrustedGitHubDownloadUrl(checksumsUrl)) return false
+        require(isTrustedGitHubDownloadUrl(checksumsUrl)) { "Refused untrusted checksums URL: $checksumsUrl" }
         val body = sendGetString(checksumsUrl, acceptHeader = "text/plain")
         val checksumMap = parseSha256Sums(body)
-        val expected = checksumMap[assetName] ?: return false
+        val expected =
+            checksumMap[assetName]
+                ?: throw IOException("SHA-256 checksum entry missing for $assetName in SHA256SUMS.txt.")
         if (!expected.equals(actualSha256, ignoreCase = true)) {
             throw IOException("SHA-256 verification failed for $assetName.")
         }
         return true
     }
 
-    private fun sendGetString(
+    private suspend fun sendGetString(
         url: String,
         acceptHeader: String,
     ): String {
@@ -252,12 +300,49 @@ class GitHubUpdateRepository(
                 .timeout(Duration.ofSeconds(REQUEST_TIMEOUT_SECONDS))
                 .GET()
                 .build()
-        val response = httpClient.send(request, HttpResponse.BodyHandlers.ofString())
+        val response = sendAsyncString(request)
         if (response.statusCode() != HTTP_OK) {
             throw IOException("GitHub request failed with HTTP ${response.statusCode()}.")
         }
         return response.body()
     }
+
+    private suspend fun sendAsyncString(request: HttpRequest): HttpResponse<String> =
+        suspendCancellableCoroutine { continuation ->
+            val future = httpClient.sendAsync(request, HttpResponse.BodyHandlers.ofString())
+            continuation.invokeOnCancellation {
+                future.cancel(true)
+            }
+            future.whenComplete { response, throwable ->
+                if (!continuation.isActive) return@whenComplete
+                if (throwable != null) {
+                    val unwrapped = (throwable as? CompletionException)?.cause ?: throwable
+                    continuation.resumeWithException(unwrapped)
+                } else {
+                    continuation.resume(response)
+                }
+            }
+        }
+
+    private suspend fun sendAsyncInputStream(request: HttpRequest): HttpResponse<InputStream> =
+        suspendCancellableCoroutine { continuation ->
+            val future = httpClient.sendAsync(request, HttpResponse.BodyHandlers.ofInputStream())
+            continuation.invokeOnCancellation {
+                future.cancel(true)
+            }
+            future.whenComplete { response, throwable ->
+                when {
+                    !continuation.isActive -> {
+                        runCatching { response?.body()?.close() }
+                    }
+                    throwable != null -> {
+                        val unwrapped = (throwable as? CompletionException)?.cause ?: throwable
+                        continuation.resumeWithException(unwrapped)
+                    }
+                    else -> continuation.resume(response)
+                }
+            }
+        }
 }
 
 private fun defaultHttpClient(): HttpClient =
@@ -283,41 +368,49 @@ private fun sanitizeAssetFileName(name: String): String {
     return clean
 }
 
-private fun launchWindowsArtifact(file: File) {
+internal fun buildWindowsLaunchCommand(file: File): List<String> {
     val lower = file.name.lowercase()
-    when {
-        lower.endsWith(".msi") -> startDetachedProcess(listOf("msiexec", "/i", file.absolutePath))
-        lower.endsWith(".exe") -> startDetachedProcess(listOf(file.absolutePath))
-        else -> startDetachedProcess(listOf("explorer.exe", "/select,${file.absolutePath}"))
+    return when {
+        lower.endsWith(".msi") -> listOf("msiexec", "/i", file.absolutePath)
+        lower.endsWith(".exe") -> listOf(file.absolutePath)
+        else -> listOf("explorer.exe", "/select,", file.absolutePath)
     }
 }
 
-private fun launchLinuxArtifact(file: File) {
+internal fun buildLinuxLaunchCommand(file: File): List<String> {
     val lower = file.name.lowercase()
-    if (lower.endsWith(".appimage")) {
+    val target =
+        if (lower.endsWith(".appimage") || lower.endsWith(".tar.gz")) {
+            file.parentFile?.absolutePath ?: file.absolutePath
+        } else {
+            file.absolutePath
+        }
+    return listOf("xdg-open", target)
+}
+
+private fun launchLinuxArtifact(file: File) {
+    if (file.name.lowercase().endsWith(".appimage")) {
         runCatching {
             Files.setPosixFilePermissions(file.toPath(), PosixFilePermissions.fromString("rwxr-xr-x"))
         }
-        val parent = file.parentFile?.absolutePath ?: file.absolutePath
-        startDetachedProcess(listOf("xdg-open", parent))
-    } else if (lower.endsWith(".tar.gz")) {
-        val parent = file.parentFile?.absolutePath ?: file.absolutePath
-        startDetachedProcess(listOf("xdg-open", parent))
-    } else {
-        startDetachedProcess(listOf("xdg-open", file.absolutePath))
     }
+    startDetachedProcess(buildLinuxLaunchCommand(file))
 }
 
 private fun startDetachedProcess(command: List<String>) {
     ProcessBuilder(command)
-        .redirectErrorStream(true)
+        .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+        .redirectError(ProcessBuilder.Redirect.DISCARD)
         .start()
 }
+
+internal fun hasInnoSetupUninstaller(appDir: File?): Boolean =
+    appDir?.listFiles()?.any { file -> file.isFile && INNO_UNINSTALLER_REGEX.matches(file.name) } == true
 
 internal fun detectCurrentInstallMode(hostOs: HostOsKind): UpdateInstallMode {
     val appPath = System.getProperty("jpackage.app-path").orEmpty()
     val appDir = appPath.takeIf { it.isNotBlank() }?.let { File(it).parentFile }
-    val hasInnoUninstaller = appDir != null && File(appDir, "unins000.exe").isFile
+    val hasInnoUninstaller = hasInnoSetupUninstaller(appDir)
     val isAppImage = !System.getenv("APPIMAGE").isNullOrBlank()
     val isRpmDistro = File("/etc/redhat-release").isFile || File("/etc/fedora-release").isFile
     val isDebDistro = File("/etc/debian_version").isFile

@@ -201,6 +201,12 @@ class AppVersionAndSelectorTest {
         isArchiveOrPortableAsset("Kufus-1.0.0-alpha.5-linux-x86_64.AppImage").shouldBeTrue()
         isArchiveOrPortableAsset("Kufus-1.0.0-alpha.5-windows-x64.msi").shouldBeFalse()
         isArchiveOrPortableAsset("Kufus-1.0.0-alpha.5-windows-x64-setup.exe").shouldBeFalse()
+
+        shouldCloseAppAfterLaunchingUpdate(HostOsKind.WINDOWS, "Kufus-1.0.0-alpha.5-windows-x64.msi").shouldBeTrue()
+        shouldCloseAppAfterLaunchingUpdate(HostOsKind.WINDOWS, "Kufus-1.0.0-alpha.5-windows-x64-setup.exe").shouldBeTrue()
+        shouldCloseAppAfterLaunchingUpdate(HostOsKind.WINDOWS, "Kufus-1.0.0-alpha.5-windows-x64-portable.zip").shouldBeFalse()
+        shouldCloseAppAfterLaunchingUpdate(HostOsKind.LINUX, "Kufus-1.0.0-alpha.5-linux-x86_64.rpm").shouldBeFalse()
+        shouldCloseAppAfterLaunchingUpdate(HostOsKind.MACOS, "Kufus-1.0.0-alpha.5-macos-arm64.dmg").shouldBeFalse()
     }
 
     @Test

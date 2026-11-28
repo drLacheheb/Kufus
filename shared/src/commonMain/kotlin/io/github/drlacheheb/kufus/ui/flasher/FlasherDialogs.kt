@@ -310,6 +310,7 @@ internal fun RufusLogDialog(
 internal fun RufusAboutDialog(
     updateState: AppUpdateState,
     includePreReleases: Boolean,
+    isFlashing: Boolean,
     onToggleIncludePreReleases: (Boolean) -> Unit,
     onCheckForUpdates: () -> Unit,
     onDownloadUpdate: () -> Unit,
@@ -363,6 +364,7 @@ internal fun RufusAboutDialog(
         )
         AboutUpdateSection(
             updateState = updateState,
+            isFlashing = isFlashing,
             onDownloadUpdate = onDownloadUpdate,
             onInstallUpdate = onInstallUpdate,
             onCancelDownload = onCancelDownload,
@@ -374,6 +376,7 @@ internal fun RufusAboutDialog(
 @Composable
 private fun AboutUpdateSection(
     updateState: AppUpdateState,
+    isFlashing: Boolean,
     onDownloadUpdate: () -> Unit,
     onInstallUpdate: () -> Unit,
     onCancelDownload: () -> Unit,
@@ -527,11 +530,18 @@ private fun AboutUpdateSection(
                     overflow = TextOverflow.Ellipsis,
                 )
                 val actionLabel = if (isArchiveOrPortableAsset(updateState.asset.name)) "Open Download" else "Install Update"
+                val canLaunchUpdate = !isFlashing && !updateState.isLaunching
+                if (isFlashing) {
+                    Text(
+                        text = "Finish or cancel the active drive operation before installing.",
+                        style = CaptionXs.copy(color = palette.onSurfaceVariant),
+                    )
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(KufusControlGap)) {
                     KufusActionButton(
-                        text = actionLabel,
-                        enabled = true,
-                        emphasized = true,
+                        text = if (updateState.isLaunching) "Opening..." else actionLabel,
+                        enabled = canLaunchUpdate,
+                        emphasized = canLaunchUpdate,
                         onClick = onInstallUpdate,
                     )
                     KufusActionButton(
