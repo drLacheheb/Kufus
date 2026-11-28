@@ -17,6 +17,8 @@ import io.github.drlacheheb.kufus.disk.model.ImageInfo
 import io.github.drlacheheb.kufus.disk.model.PartitionScheme
 import io.github.drlacheheb.kufus.disk.model.UsbDrive
 import io.github.drlacheheb.kufus.disk.model.WindowsUserExperienceOptions
+import io.github.drlacheheb.kufus.domain.update.AppRelease
+import io.github.drlacheheb.kufus.domain.update.ReleaseAsset
 
 @Immutable
 enum class BootSelectionMode {
@@ -90,6 +92,54 @@ sealed interface FlashOperationState {
 }
 
 @Immutable
+sealed interface AppUpdateState {
+    @Immutable
+    data object Idle : AppUpdateState
+
+    @Immutable
+    data object Checking : AppUpdateState
+
+    @Immutable
+    data class UpToDate(
+        val currentVersion: String,
+        val fallbackStableRelease: AppRelease? = null,
+    ) : AppUpdateState
+
+    @Immutable
+    data class Available(
+        val release: AppRelease,
+        val recommendedAsset: ReleaseAsset?,
+    ) : AppUpdateState
+
+    @Immutable
+    data class Downloading(
+        val release: AppRelease,
+        val asset: ReleaseAsset,
+        val bytesDownloaded: Long,
+        val totalBytes: Long,
+    ) : AppUpdateState
+
+    @Immutable
+    data class Verifying(
+        val release: AppRelease,
+        val asset: ReleaseAsset,
+    ) : AppUpdateState
+
+    @Immutable
+    data class ReadyToInstall(
+        val release: AppRelease,
+        val asset: ReleaseAsset,
+        val filePath: String,
+        val sha256Verified: Boolean,
+    ) : AppUpdateState
+
+    @Immutable
+    data class Error(
+        val message: String,
+    ) : AppUpdateState
+}
+
+@Immutable
 data class FlasherUiState(
     val drives: List<UsbDrive> = emptyList(),
     val selectedDriveId: String? = null,
@@ -101,12 +151,16 @@ data class FlasherUiState(
     val isScanning: Boolean = false,
     val errorMessage: String? = null,
     val flashState: FlashOperationState = FlashOperationState.Idle,
+    val updateState: AppUpdateState = AppUpdateState.Idle,
+    val includePreReleaseUpdates: Boolean = false,
     val formatOptions: FormatOptionsState = FormatOptionsState(),
     val hostOs: HostOsKind = HostOsKind.LINUX,
     val platformName: String = "",
     val operationLog: List<String> = emptyList(),
     val lastElapsedMs: Long = 0L,
 ) {
+    val hasAvailableUpdate: Boolean
+        get() = updateState is AppUpdateState.Available || updateState is AppUpdateState.ReadyToInstall
     val selectedDrive: UsbDrive?
         get() = drives.firstOrNull { it.id == selectedDriveId }
 
@@ -226,6 +280,18 @@ interface FlasherComponent {
     fun onCancelFlash()
 
     fun onDismissFlashResult()
+
+    fun onCheckForUpdates() {}
+
+    fun onToggleIncludePreReleaseUpdates(enabled: Boolean) {}
+
+    fun onDownloadUpdate() {}
+
+    fun onInstallDownloadedUpdate() {}
+
+    fun onCancelUpdateDownload() {}
+
+    fun onOpenUpdateReleasePage() {}
 
     fun interface Factory {
         fun create(componentContext: ComponentContext): FlasherComponent

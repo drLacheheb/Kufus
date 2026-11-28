@@ -5,6 +5,7 @@ import com.arkivanov.decompose.value.MutableValue
 import com.arkivanov.decompose.value.Value
 import com.arkivanov.decompose.value.update
 import com.arkivanov.essenty.lifecycle.doOnDestroy
+import io.github.drlacheheb.kufus.AppBuildConfig
 import io.github.drlacheheb.kufus.disk.flash.FlashRequest
 import io.github.drlacheheb.kufus.disk.format.core.sanitizeVolumeLabel
 import io.github.drlacheheb.kufus.disk.format.core.supportedClusterSizes
@@ -20,12 +21,17 @@ import io.github.drlacheheb.kufus.disk.model.UsbDrive
 import io.github.drlacheheb.kufus.disk.model.WindowsFlashRequest
 import io.github.drlacheheb.kufus.disk.model.WindowsUserExperienceOptions
 import io.github.drlacheheb.kufus.disk.model.WorkerEvent
+import io.github.drlacheheb.kufus.domain.repository.AppPreferencesRepository
 import io.github.drlacheheb.kufus.domain.repository.DiskRepository
 import io.github.drlacheheb.kufus.domain.repository.FlashRepository
 import io.github.drlacheheb.kufus.domain.repository.FormatRepository
 import io.github.drlacheheb.kufus.domain.repository.HostUserEnvironment
 import io.github.drlacheheb.kufus.domain.repository.ImageFilePicker
 import io.github.drlacheheb.kufus.domain.repository.ImageRepository
+import io.github.drlacheheb.kufus.domain.repository.UpdateRepository
+import io.github.drlacheheb.kufus.domain.update.AppVersion
+import io.github.drlacheheb.kufus.domain.update.UpdateCheckResult
+import io.github.drlacheheb.kufus.domain.update.UpdateDownloadProgress
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -37,6 +43,8 @@ import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
 import kotlin.coroutines.CoroutineContext
 
+private const val RELEASES_FALLBACK_URL = "https://github.com/drlacheheb/Kufus/releases"
+
 @Suppress("TooManyFunctions")
 class DefaultFlasherComponent(
     componentContext: ComponentContext,
@@ -47,24 +55,42 @@ class DefaultFlasherComponent(
     private val flashRepository: FlashRepository = FlashRepository { emptyFlow() },
     private val formatRepository: FormatRepository = FormatRepository { emptyFlow() },
     private val hostUserEnvironment: HostUserEnvironment = HostUserEnvironment.Empty,
+    private val updateRepository: UpdateRepository = UpdateRepository.NoOp,
+    private val appPreferencesRepository: AppPreferencesRepository = AppPreferencesRepository.NoOp,
+    private val currentAppVersion: String = AppBuildConfig.VERSION,
+    autoCheckForUpdates: Boolean = false,
     platformName: String = "",
     hostOs: HostOsKind = HostOsKind.LINUX,
     mainContext: CoroutineContext = Dispatchers.Main,
 ) : FlasherComponent,
     ComponentContext by componentContext {
     private val scope = CoroutineScope(SupervisorJob() + mainContext)
-    private val _state = MutableValue(FlasherUiState(platformName = platformName, hostOs = hostOs))
+    private val _state =
+        MutableValue(
+            FlasherUiState(
+                platformName = platformName,
+                hostOs = hostOs,
+                includePreReleaseUpdates =
+                    appPreferencesRepository.getIncludePreReleases()
+                        ?: (AppVersion.parse(currentAppVersion)?.isPreRelease == true),
+            ),
+        )
     override val state: Value<FlasherUiState> = _state
     private var refreshJob: Job? = null
     private var watchJob: Job? = null
     private var browseJob: Job? = null
     private var inspectJob: Job? = null
     private var flashJob: Job? = null
+    private var updateCheckJob: Job? = null
+    private var updateDownloadJob: Job? = null
 
     init {
         lifecycle.doOnDestroy { scope.cancel() }
         onRefreshDrives()
         observeHotplugDrives()
+        if (autoCheckForUpdates) {
+            checkForUpdatesInternal(silent = true)
+        }
     }
 
     override fun onRefreshDrives() {
@@ -467,6 +493,162 @@ class DefaultFlasherComponent(
                 current
             }
         }
+    }
+
+    override fun onCheckForUpdates() {
+        val currentUpdate = _state.value.updateState
+        if (currentUpdate is AppUpdateState.Downloading || currentUpdate is AppUpdateState.Verifying) return
+        checkForUpdatesInternal(silent = false)
+    }
+
+    override fun onToggleIncludePreReleaseUpdates(enabled: Boolean) {
+        val currentUpdate = _state.value.updateState
+        if (currentUpdate is AppUpdateState.Downloading || currentUpdate is AppUpdateState.Verifying) return
+        appPreferencesRepository.setIncludePreReleases(enabled)
+        _state.update { it.copy(includePreReleaseUpdates = enabled) }
+        checkForUpdatesInternal(silent = false)
+    }
+
+    override fun onDownloadUpdate() {
+        val available = _state.value.updateState as? AppUpdateState.Available ?: return
+        val asset = available.recommendedAsset ?: return
+        updateDownloadJob?.cancel()
+        _state.update {
+            it.copy(
+                updateState =
+                    AppUpdateState.Downloading(
+                        release = available.release,
+                        asset = asset,
+                        bytesDownloaded = 0L,
+                        totalBytes = asset.sizeBytes,
+                    ),
+            )
+        }
+        updateDownloadJob =
+            scope.launch {
+                try {
+                    updateRepository.downloadAndVerifyUpdate(available.release, asset).collect { progress ->
+                        val nextState =
+                            when (progress) {
+                                is UpdateDownloadProgress.Downloading ->
+                                    AppUpdateState.Downloading(
+                                        release = available.release,
+                                        asset = asset,
+                                        bytesDownloaded = progress.bytesDownloaded,
+                                        totalBytes = progress.totalBytes,
+                                    )
+                                UpdateDownloadProgress.VerifyingChecksum ->
+                                    AppUpdateState.Verifying(release = available.release, asset = asset)
+                                is UpdateDownloadProgress.ReadyToInstall ->
+                                    AppUpdateState.ReadyToInstall(
+                                        release = available.release,
+                                        asset = asset,
+                                        filePath = progress.filePath,
+                                        sha256Verified = progress.sha256Verified,
+                                    )
+                                is UpdateDownloadProgress.Failed ->
+                                    AppUpdateState.Error(progress.message)
+                            }
+                        _state.update { it.copy(updateState = nextState) }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (
+                    @Suppress("TooGenericExceptionCaught") e: Exception,
+                ) {
+                    _state.update { it.copy(updateState = AppUpdateState.Error(e.message ?: "Update download failed.")) }
+                }
+            }
+    }
+
+    override fun onInstallDownloadedUpdate() {
+        val ready = _state.value.updateState as? AppUpdateState.ReadyToInstall ?: return
+        scope.launch {
+            updateRepository
+                .launchUpdateArtifact(ready.filePath, _state.value.hostOs)
+                .onFailure { error ->
+                    _state.update {
+                        it.copy(updateState = AppUpdateState.Error(error.message ?: "Failed to launch installer."))
+                    }
+                }
+        }
+    }
+
+    override fun onCancelUpdateDownload() {
+        val current = _state.value.updateState
+        updateDownloadJob?.cancel()
+        updateDownloadJob = null
+        val restored =
+            when (current) {
+                is AppUpdateState.Downloading -> AppUpdateState.Available(current.release, current.asset)
+                is AppUpdateState.Verifying -> AppUpdateState.Available(current.release, current.asset)
+                else -> current
+            }
+        _state.update { it.copy(updateState = restored) }
+    }
+
+    override fun onOpenUpdateReleasePage() {
+        val url =
+            when (val current = _state.value.updateState) {
+                is AppUpdateState.Available -> current.release.htmlUrl
+                is AppUpdateState.Downloading -> current.release.htmlUrl
+                is AppUpdateState.Verifying -> current.release.htmlUrl
+                is AppUpdateState.ReadyToInstall -> current.release.htmlUrl
+                is AppUpdateState.UpToDate -> current.fallbackStableRelease?.htmlUrl.orEmpty()
+                else -> RELEASES_FALLBACK_URL
+            }.ifBlank { RELEASES_FALLBACK_URL }
+        updateRepository
+            .openReleasePage(url)
+            .onFailure { error ->
+                _state.update {
+                    it.copy(updateState = AppUpdateState.Error(error.message ?: "Could not open release page."))
+                }
+            }
+    }
+
+    private fun checkForUpdatesInternal(silent: Boolean) {
+        updateCheckJob?.cancel()
+        if (!silent) {
+            _state.update { it.copy(updateState = AppUpdateState.Checking) }
+        }
+        val includePreReleases = _state.value.includePreReleaseUpdates
+        updateCheckJob =
+            scope.launch {
+                updateRepository
+                    .checkForUpdates(currentAppVersion, _state.value.hostOs, includePreReleases)
+                    .onSuccess { result ->
+                        when (result) {
+                            is UpdateCheckResult.UpToDate ->
+                                if (!silent) {
+                                    _state.update {
+                                        it.copy(
+                                            updateState =
+                                                AppUpdateState.UpToDate(
+                                                    currentVersion = result.currentVersion.normalized,
+                                                    fallbackStableRelease = result.latestStableRelease,
+                                                ),
+                                        )
+                                    }
+                                }
+                            is UpdateCheckResult.UpdateAvailable ->
+                                _state.update {
+                                    it.copy(
+                                        updateState =
+                                            AppUpdateState.Available(
+                                                release = result.latestRelease,
+                                                recommendedAsset = result.recommendedAsset,
+                                            ),
+                                    )
+                                }
+                        }
+                    }.onFailure { error ->
+                        if (!silent) {
+                            _state.update {
+                                it.copy(updateState = AppUpdateState.Error(error.message ?: "Failed to check for updates."))
+                            }
+                        }
+                    }
+            }
     }
 
     private suspend fun runWorkerCollection(

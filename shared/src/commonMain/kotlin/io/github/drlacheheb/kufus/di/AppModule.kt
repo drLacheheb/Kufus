@@ -2,8 +2,10 @@ package io.github.drlacheheb.kufus.di
 
 import io.github.drlacheheb.kufus.disk.format.core.resolveHostOsKind
 import io.github.drlacheheb.kufus.disk.model.HostOsKind
+import io.github.drlacheheb.kufus.domain.repository.AppPreferencesRepository
 import io.github.drlacheheb.kufus.domain.repository.FormatRepository
 import io.github.drlacheheb.kufus.domain.repository.HostUserEnvironment
+import io.github.drlacheheb.kufus.domain.repository.UpdateRepository
 import io.github.drlacheheb.kufus.platform.Platform
 import io.github.drlacheheb.kufus.platform.getPlatform
 import io.github.drlacheheb.kufus.ui.flasher.DefaultFlasherComponent
@@ -27,6 +29,9 @@ val appModule: Module =
                     flashRepository = get(),
                     formatRepository = getOrNull<FormatRepository>() ?: FormatRepository { emptyFlow() },
                     hostUserEnvironment = getOrNull<HostUserEnvironment>() ?: HostUserEnvironment.Empty,
+                    updateRepository = getOrNull<UpdateRepository>() ?: UpdateRepository.NoOp,
+                    appPreferencesRepository = getOrNull<AppPreferencesRepository>() ?: AppPreferencesRepository.NoOp,
+                    autoCheckForUpdates = getOrNull<UpdateRepository>() != null,
                     platformName = get<Platform>().name,
                     hostOs = getOrNull<HostOsKind>() ?: resolveHostOsKind(get<Platform>().name),
                 )

@@ -100,7 +100,10 @@ internal fun RufusStatusSection(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(KufusControlGap)) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(KufusControlGap),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 KufusSquareIconButton(
                     icon = KufusIcons.Info,
                     contentDescription = "About Kufus",
@@ -119,6 +122,13 @@ internal fun RufusStatusSection(
                     enabled = true,
                     onClick = onShowLog,
                 )
+                if (uiState.hasAvailableUpdate) {
+                    KufusActionButton(
+                        text = "Update",
+                        enabled = true,
+                        onClick = onShowAbout,
+                    )
+                }
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(KufusControlGap)) {

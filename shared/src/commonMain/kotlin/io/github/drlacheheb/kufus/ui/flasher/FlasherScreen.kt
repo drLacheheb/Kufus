@@ -63,6 +63,12 @@ data class FlasherActions(
     val onDismissConfirm: () -> Unit = {},
     val onCancelFlash: () -> Unit = {},
     val onDismissResult: () -> Unit = {},
+    val onCheckForUpdates: () -> Unit = {},
+    val onToggleIncludePreReleaseUpdates: (Boolean) -> Unit = {},
+    val onDownloadUpdate: () -> Unit = {},
+    val onInstallUpdate: () -> Unit = {},
+    val onCancelUpdateDownload: () -> Unit = {},
+    val onOpenUpdateReleasePage: () -> Unit = {},
     val onToggleTheme: () -> Unit = {},
     val onCloseApp: () -> Unit = {},
 )
@@ -102,6 +108,12 @@ fun FlasherScreen(
                 onDismissConfirm = component::onDismissConfirmation,
                 onCancelFlash = component::onCancelFlash,
                 onDismissResult = component::onDismissFlashResult,
+                onCheckForUpdates = component::onCheckForUpdates,
+                onToggleIncludePreReleaseUpdates = component::onToggleIncludePreReleaseUpdates,
+                onDownloadUpdate = component::onDownloadUpdate,
+                onInstallUpdate = component::onInstallDownloadedUpdate,
+                onCancelUpdateDownload = component::onCancelUpdateDownload,
+                onOpenUpdateReleasePage = component::onOpenUpdateReleasePage,
                 onToggleTheme = onToggleTheme,
                 onCloseApp = onCloseApp,
             )
@@ -314,7 +326,17 @@ private fun FlasherModalDialogs(
         RufusLogDialog(entries = uiState.operationLog, onDismiss = onDismissLog)
     }
     if (showAboutDialog) {
-        RufusAboutDialog(onDismiss = onDismissAbout)
+        RufusAboutDialog(
+            updateState = uiState.updateState,
+            includePreReleases = uiState.includePreReleaseUpdates,
+            onToggleIncludePreReleases = actions.onToggleIncludePreReleaseUpdates,
+            onCheckForUpdates = actions.onCheckForUpdates,
+            onDownloadUpdate = actions.onDownloadUpdate,
+            onInstallUpdate = actions.onInstallUpdate,
+            onCancelDownload = actions.onCancelUpdateDownload,
+            onOpenReleasePage = actions.onOpenUpdateReleasePage,
+            onDismiss = onDismissAbout,
+        )
     }
 }
 
