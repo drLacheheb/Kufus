@@ -239,4 +239,104 @@ class WorkerFlashRepositoryTest {
                 )
             events.single() shouldBe WorkerEvent.Completed(verified = false, elapsedMs = 45L)
         }
+
+    @Test
+    fun passesBiosBootmgrAssetOnlyForMbrWindowsInstalls() =
+        runTest {
+            val recordedCalls = mutableListOf<List<String>>()
+            val locator =
+                object : WorkerExecutableLocator {
+                    override fun locateWorkerPath(): String = "/opt/kufus/kufus-worker"
+
+                    override fun locateCompanionFile(fileName: String): String? =
+                        when (fileName) {
+                            "uefi-ntfs.img" -> "/opt/kufus/uefi-ntfs.img"
+                            "bios-bootmgr.img" -> "/opt/kufus/bios-bootmgr.img"
+                            else -> null
+                        }
+                }
+            val repo =
+                WorkerFlashRepository(
+                    workerLocator = locator,
+                    elevationLauncher =
+                        object : ElevationLauncher {
+                            override val streamsLiveOutput: Boolean = true
+
+                            override suspend fun launchElevated(
+                                executablePath: String,
+                                arguments: List<String>,
+                            ): Result<ElevationResult> = Result.success(ElevationResult(0))
+
+                            override suspend fun streamElevated(
+                                executablePath: String,
+                                arguments: List<String>,
+                                onLine: (String) -> Unit,
+                            ): Result<ElevationResult> {
+                                recordedCalls += arguments
+                                onLine(DiskJson.encodeEvent(WorkerEvent.Completed(verified = false, elapsedMs = 10L)))
+                                return Result.success(ElevationResult(exitCode = 0))
+                            }
+                        },
+                    eventLogFactory = FlashEventLogFactory { error("unused") },
+                )
+
+            repo
+                .flashWindowsIso(
+                    WindowsFlashRequest(
+                        imagePath = "/tmp/Win7.iso",
+                        deviceId = "/dev/sdc",
+                        partitionScheme = PartitionScheme.MBR,
+                        filesystem = FilesystemType.FAT32,
+                        volumeLabel = "WIN7_SP1",
+                        userExperience = WindowsUserExperienceOptions.Disabled,
+                    ),
+                ).toList()
+
+            repo
+                .flashWindowsIso(
+                    WindowsFlashRequest(
+                        imagePath = "/tmp/Win7.iso",
+                        deviceId = "/dev/sdc",
+                        partitionScheme = PartitionScheme.MBR,
+                        filesystem = FilesystemType.NTFS,
+                        volumeLabel = "WIN7_SP1",
+                        userExperience = WindowsUserExperienceOptions.Disabled,
+                    ),
+                ).toList()
+
+            recordedCalls[0] shouldContainExactly
+                listOf(
+                    "--flash-windows",
+                    "--image",
+                    "/tmp/Win7.iso",
+                    "--device",
+                    "/dev/sdc",
+                    "--scheme",
+                    "mbr",
+                    "--fs",
+                    "fat32",
+                    "--label",
+                    "WIN7_SP1",
+                    "--bios-bootmgr",
+                    "/opt/kufus/bios-bootmgr.img",
+                )
+            recordedCalls[1] shouldContainExactly
+                listOf(
+                    "--flash-windows",
+                    "--image",
+                    "/tmp/Win7.iso",
+                    "--device",
+                    "/dev/sdc",
+                    "--scheme",
+                    "mbr",
+                    "--fs",
+                    "ntfs",
+                    "--label",
+                    "WIN7_SP1",
+                    "--uefi-ntfs",
+                    "/opt/kufus/uefi-ntfs.img",
+                    "--bios-bootmgr",
+                    "/opt/kufus/bios-bootmgr.img",
+                )
+        }
 }

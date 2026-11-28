@@ -194,6 +194,7 @@ val workerDebugDir = workerBinRoot.dir("${targetWorker.kotlinNativeTarget}/debug
 val workerReleaseDir = workerBinRoot.dir("${targetWorker.kotlinNativeTarget}/releaseExecutable")
 val linuxPolkitPolicy = rootProject.layout.projectDirectory.file("packaging/linux/io.github.drlacheheb.kufus.policy")
 val uefiNtfsAsset = rootProject.layout.projectDirectory.file("packaging/uefi/uefi-ntfs.img")
+val biosBootmgrAsset = rootProject.layout.projectDirectory.file("packaging/bios/bios-bootmgr.img")
 
 val prepareWorkerAppResources by tasks.registering(Sync::class) {
     dependsOn(targetWorker.linkReleaseTask)
@@ -209,6 +210,7 @@ val prepareWorkerAppResources by tasks.registering(Sync::class) {
         from(linuxPolkitPolicy)
     }
     from(uefiNtfsAsset)
+    from(biosBootmgrAsset)
     into(appResourcesDir.map { it.dir(targetOs) })
 }
 
@@ -216,6 +218,7 @@ tasks.withType<JavaExec>().configureEach {
     dependsOn(targetWorker.linkDebugTask)
     systemProperty("kufus.worker.dir", workerDebugDir.asFile.absolutePath)
     systemProperty("kufus.uefiNtfs.path", uefiNtfsAsset.asFile.absolutePath)
+    systemProperty("kufus.biosBootmgr.path", biosBootmgrAsset.asFile.absolutePath)
 }
 
 tasks.matching { it.name == "prepareAppResources" || it.name == "prepareReleaseAppResources" }.configureEach {

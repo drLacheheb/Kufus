@@ -177,7 +177,7 @@ jobs:
           Terminal=false
           EOF
 
-          # Stage kufus-worker and uefi-ntfs.img outside the private user FUSE mount
+          # Stage kufus-worker and bootloader assets outside the private user FUSE mount
           # so pkexec (running as root) can execute the worker and read companion assets.
           cat << 'EOF' > AppDir/AppRun
           #!/bin/sh
@@ -195,6 +195,11 @@ jobs:
             cp "${HERE}/usr/lib/app/resources/uefi-ntfs.img" "${RUNTIME_RES}/uefi-ntfs.img"
             chmod 0644 "${RUNTIME_RES}/uefi-ntfs.img"
             export KUFUS_UEFI_NTFS_PATH="${RUNTIME_RES}/uefi-ntfs.img"
+          fi
+          if [ -f "${HERE}/usr/lib/app/resources/bios-bootmgr.img" ]; then
+            cp "${HERE}/usr/lib/app/resources/bios-bootmgr.img" "${RUNTIME_RES}/bios-bootmgr.img"
+            chmod 0644 "${RUNTIME_RES}/bios-bootmgr.img"
+            export KUFUS_BIOS_BOOTMGR_PATH="${RUNTIME_RES}/bios-bootmgr.img"
           fi
           export KUFUS_WORKER_DIR="${RUNTIME_RES}"
           export PATH="${HERE}/usr/bin:${PATH}"

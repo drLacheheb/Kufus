@@ -192,6 +192,8 @@ internal object NtfsFormatter : PartitionFormatter {
         writeLeShort(boot, 11, geom.sectorSizeBytes)
         boot[13] = geom.sectorsPerCluster.toByte()
         boot[21] = 0xF8.toByte()
+        writeLeShort(boot, 24, 63)
+        writeLeShort(boot, 26, 255)
         writeLeInt(boot, 28, span.startLba.toInt())
         writeLeInt(boot, 36, 0x0080_0080)
         writeLeLong(boot, 40, geom.totalSectors)

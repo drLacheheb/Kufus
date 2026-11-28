@@ -402,6 +402,8 @@ class WorkerCliApplicationTest {
                     "WIN11",
                     "--uefi-ntfs",
                     "/app/uefi-ntfs.img",
+                    "--bios-bootmgr",
+                    "/app/bios-bootmgr.img",
                     "--bypass-requirements",
                     "--bypass-msa",
                     "--disable-telemetry",
@@ -420,6 +422,7 @@ class WorkerCliApplicationTest {
         assertEquals(FilesystemType.NTFS, req.filesystem)
         assertEquals("WIN11", req.volumeLabel)
         assertEquals("/app/uefi-ntfs.img", req.uefiNtfsImagePath)
+        assertEquals("/app/bios-bootmgr.img", req.biosBootmgrImagePath)
         assertEquals(true, req.userExperience.bypassSystemRequirements)
         assertEquals(true, req.userExperience.bypassMicrosoftAccount)
         assertEquals(true, req.userExperience.disableDataCollection)

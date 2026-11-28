@@ -11,6 +11,8 @@ class DefaultWorkerExecutableLocator(
     private val explicitUefiNtfsPath: String? =
         System.getProperty("kufus.uefiNtfs.path") ?: System.getenv("KUFUS_UEFI_NTFS_PATH"),
     private val workingDir: File = File("."),
+    private val explicitBiosBootmgrPath: String? =
+        System.getProperty("kufus.biosBootmgr.path") ?: System.getenv("KUFUS_BIOS_BOOTMGR_PATH"),
 ) : WorkerExecutableLocator {
     override fun locateWorkerPath(): String? {
         val devDirs =
@@ -35,6 +37,9 @@ class DefaultWorkerExecutableLocator(
                 if (fileName == "uefi-ntfs.img" && !explicitUefiNtfsPath.isNullOrBlank()) {
                     add(File(explicitUefiNtfsPath))
                 }
+                if (fileName == "bios-bootmgr.img" && !explicitBiosBootmgrPath.isNullOrBlank()) {
+                    add(File(explicitBiosBootmgrPath))
+                }
                 if (!appResourcesDir.isNullOrBlank()) {
                     add(File(appResourcesDir, fileName))
                 }
@@ -47,6 +52,8 @@ class DefaultWorkerExecutableLocator(
                 }
                 add(File(workingDir, "packaging/uefi/$fileName"))
                 add(File(workingDir, "../packaging/uefi/$fileName"))
+                add(File(workingDir, "packaging/bios/$fileName"))
+                add(File(workingDir, "../packaging/bios/$fileName"))
             }
         return candidates.firstOrNull { it.isFile }?.absolutePath
     }

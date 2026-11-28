@@ -198,12 +198,7 @@ internal fun RufusDrivePropertiesSection(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 KufusFieldLabel(text = "Target system")
-                val targetLabel =
-                    if (uiState.isWindowsIsoSelected) {
-                        "UEFI (non-CSM)"
-                    } else {
-                        targetSystemLabel(uiState.formatOptions.partitionScheme)
-                    }
+                val targetLabel = targetSystemLabel(uiState.formatOptions.partitionScheme)
                 KufusDropdownBox(
                     selectedLabel = targetLabel,
                     enabled = false,
@@ -273,16 +268,20 @@ private fun buildWindowsInlineNotice(
     }
     val meta = inspected.windowsMetadata
     val payload = formatByteSize(meta?.totalPayloadBytes ?: inspected.sizeBytes)
+    val isMbr = uiState.formatOptions.partitionScheme == PartitionScheme.MBR
+    val bootSuffix = if (isMbr) "BIOS + UEFI" else "UEFI"
     val notice =
         when {
             uiState.formatOptions.filesystem == FilesystemType.NTFS && uiState.hostOs == HostOsKind.MACOS ->
                 "Select FAT32 on macOS to prepare this Windows ISO ($payload)."
+            uiState.formatOptions.filesystem == FilesystemType.NTFS && isMbr ->
+                "Windows ISO ($payload) • Dual-partition NTFS + BIOS & UEFI:NTFS bootloaders"
             uiState.formatOptions.filesystem == FilesystemType.NTFS ->
                 "Windows ISO ($payload) • Dual-partition NTFS + UEFI:NTFS bootloader"
             meta?.isSplitRequiredForFat32 == true ->
-                "Windows ISO ($payload) • FAT32 with pure-Kotlin WIM splitter (install.swm)"
+                "Windows ISO ($payload) • FAT32 ($bootSuffix) with pure-Kotlin WIM splitter (install.swm)"
             else ->
-                "Windows ISO ($payload) • Single FAT32 UEFI bootable partition"
+                "Windows ISO ($payload) • Single FAT32 $bootSuffix bootable partition"
         }
     return notice to false
 }

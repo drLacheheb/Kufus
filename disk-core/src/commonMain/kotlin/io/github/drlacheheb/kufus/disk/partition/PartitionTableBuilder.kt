@@ -110,6 +110,7 @@ data class PartitionSpec(
     val filesystem: FilesystemType,
     val label: String,
     val role: PartitionRole = PartitionRole.DATA,
+    val active: Boolean = false,
 )
 
 data class DualWindowsPartitionSpans(
@@ -201,6 +202,7 @@ object PartitionTableBuilder {
     fun buildMultiPartitionMbrSector(
         partitions: List<PartitionSpec>,
         diskSignature: Int = 0x4B554655,
+        bootstrapCode: ByteArray? = null,
     ): ByteArray {
         require(partitions.isNotEmpty() && partitions.size <= 4) { "MBR supports 1 to 4 primary partitions" }
         val firstSpan = partitions.first().span
@@ -211,6 +213,10 @@ object PartitionTableBuilder {
             )
         }
         val sector = ByteArray(firstSpan.sectorSizeBytes)
+        if (bootstrapCode != null && bootstrapCode.isNotEmpty()) {
+            val copyLen = minOf(bootstrapCode.size, MBR_DISK_SIGNATURE_OFFSET)
+            bootstrapCode.copyInto(sector, destinationOffset = 0, startIndex = 0, endIndex = copyLen)
+        }
         writeLeInt(sector, MBR_DISK_SIGNATURE_OFFSET, diskSignature)
         partitions.forEachIndexed { index, spec ->
             val typeCode = if (spec.role == PartitionRole.EFI_SYSTEM) 0xEF else mbrPartitionTypeByte(spec.filesystem)
@@ -220,6 +226,7 @@ object PartitionTableBuilder {
                 typeCode = typeCode,
                 startLba = spec.span.startLba,
                 sectorCount = spec.span.sectorCount,
+                active = spec.active,
             )
         }
         sector[MBR_SIGNATURE_OFFSET] = 0x55
@@ -386,8 +393,9 @@ object PartitionTableBuilder {
         typeCode: Int,
         startLba: Long,
         sectorCount: Long,
+        active: Boolean = false,
     ) {
-        target[entryOffset] = 0x00
+        target[entryOffset] = if (active) 0x80.toByte() else 0x00
         writeChsAddress(target, entryOffset + 1, startLba)
         target[entryOffset + 4] = typeCode.toByte()
         writeChsAddress(target, entryOffset + 5, startLba + sectorCount - 1L)

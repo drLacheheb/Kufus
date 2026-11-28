@@ -224,6 +224,75 @@ class WindowsInstallerEngineTest {
         xml shouldContain "net accounts /maxpwage:unlimited"
     }
 
+    @Test
+    fun installsLegacyBiosBootloaderIntoMbrAndPostMbrGapWithActivePartitionAndNtfsChs() {
+        assertFailsWith<FlashStepException> {
+            WindowsInstallerEngine.verifyBiosBootmgrBytes(null)
+        }.code shouldBe "MISSING_ASSET"
+        assertFailsWith<FlashStepException> {
+            WindowsInstallerEngine.verifyBiosBootmgrBytes(ByteArray(150_528))
+        }.code shouldBe "CORRUPT_ASSET"
+
+        val isoBytes =
+            buildSimpleIsoWithSources(
+                volumeLabel = "WIN7_SP1_X64",
+                efiPayload = byteArrayOf(0x4D, 0x5A),
+                wimPayload = "MSWIM\u0000\u0000\u0000".encodeToByteArray(),
+            )
+        val diskBytes = 48L * 1024L * 1024L
+        val target = MemoryBlockTarget(capacityBytes = diskBytes, sectorSizeBytes = 512)
+        val fakeEsp = ByteArray(1_048_576) { 0x5E }
+        val fakeBios = ByteArray(150_528) { idx -> ((idx % 251) + 1).toByte() }
+        val writtenFiles = mutableMapOf<String, ByteArray>()
+
+        WindowsInstallerEngine.execute(
+            request =
+                WindowsFlashRequest(
+                    imagePath = "/tmp/win7.iso",
+                    deviceId = "/dev/sdb",
+                    partitionScheme = PartitionScheme.MBR,
+                    filesystem = FilesystemType.NTFS,
+                    volumeLabel = "WIN7_SP1",
+                    userExperience = WindowsUserExperienceOptions.Disabled,
+                ),
+            isoReader = ByteArrayReader(isoBytes),
+            target = target,
+            uefiNtfsBytes = fakeEsp,
+            biosBootmgrBytes = fakeBios,
+            clockMs = { 100L },
+            onEvent = {},
+            mountPartition = { _, _ -> FakeMountedPartition(mutableSetOf(), writtenFiles) {} },
+            uefiNtfsVerifier = { _ -> },
+            biosBootmgrVerifier = { _ -> },
+        )
+
+        val mbr = ByteArray(512)
+        target.readAt(0L, mbr, mbr.size)
+        mbr.copyOfRange(0, 440) shouldBe fakeBios.copyOfRange(0, 440)
+        mbr[446] shouldBe 0x80.toByte()
+        mbr[446 + 16] shouldBe 0x00.toByte()
+        mbr[510] shouldBe 0x55.toByte()
+        mbr[511] shouldBe 0xAA.toByte()
+
+        val coreGap = ByteArray(fakeBios.size - 512)
+        target.readAt(512L, coreGap, coreGap.size)
+        coreGap shouldBe fakeBios.copyOfRange(512, fakeBios.size)
+
+        val dual = PartitionTableBuilder.computeDualWindowsPartitionSpans(diskBytes, 512, PartitionScheme.MBR)
+        val ntfsBoot = ByteArray(512)
+        target.readAt(dual.dataSpan.startByteOffset, ntfsBoot, ntfsBoot.size)
+        val sectorsPerTrack = (ntfsBoot[24].toInt() and 0xFF) or ((ntfsBoot[25].toInt() and 0xFF) shl 8)
+        val numberOfHeads = (ntfsBoot[26].toInt() and 0xFF) or ((ntfsBoot[27].toInt() and 0xFF) shl 8)
+        sectorsPerTrack shouldBe 63
+        numberOfHeads shouldBe 255
+
+        val espSlice = ByteArray(fakeEsp.size)
+        target.readAt(dual.uefiNtfsSpan.startByteOffset, espSlice, espSlice.size)
+        espSlice shouldBe fakeEsp
+        writtenFiles.containsKey("autounattend.xml") shouldBe false
+        writtenFiles.containsKey("sources/\$OEM\$/\$\$/Panther/unattend.xml") shouldBe false
+    }
+
     private fun buildIsoWithCdbootPair(
         bootx64: ByteArray,
         cdboot: ByteArray,

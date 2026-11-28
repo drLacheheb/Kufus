@@ -18,6 +18,7 @@ import io.github.drlacheheb.kufus.disk.model.FilesystemType
 import io.github.drlacheheb.kufus.disk.model.FlashPhase
 import io.github.drlacheheb.kufus.disk.model.FormatRequest
 import io.github.drlacheheb.kufus.disk.model.ImageInfo
+import io.github.drlacheheb.kufus.disk.model.PartitionScheme
 import io.github.drlacheheb.kufus.disk.model.UsbDrive
 import io.github.drlacheheb.kufus.disk.model.WindowsFlashRequest
 import io.github.drlacheheb.kufus.disk.model.WorkerEvent
@@ -188,13 +189,21 @@ fun executePlatformWindowsFlash(
             } else {
                 null
             }
-        runWindowsInstallerPipeline(request, safeDrive, uefiNtfsBytes, shouldCancel, onEvent)
+        val biosBootmgrBytes =
+            if (request.partitionScheme == PartitionScheme.MBR) {
+                loadVerifiedBiosBootmgrAsset(request.biosBootmgrImagePath)
+            } else {
+                null
+            }
+        runWindowsInstallerPipeline(request, safeDrive, uefiNtfsBytes, biosBootmgrBytes, shouldCancel, onEvent)
     }
 
+@Suppress("LongParameterList")
 private fun runWindowsInstallerPipeline(
     request: WindowsFlashRequest,
     safeDrive: UsbDrive,
     uefiNtfsBytes: ByteArray?,
+    biosBootmgrBytes: ByteArray?,
     shouldCancel: () -> Boolean,
     onEvent: (WorkerEvent) -> Unit,
 ): WorkerEvent.Completed {
@@ -213,6 +222,7 @@ private fun runWindowsInstallerPipeline(
                 isoReader = isoReader,
                 target = target,
                 uefiNtfsBytes = uefiNtfsBytes,
+                biosBootmgrBytes = biosBootmgrBytes,
                 clockMs = { startMark.elapsedNow().inWholeMilliseconds },
                 shouldCancel = shouldCancel,
                 onEvent = onEvent,
@@ -252,6 +262,31 @@ private fun loadVerifiedUefiNtfsAsset(explicitPath: String?): ByteArray {
         val size = reader.sizeBytes().coerceIn(0L, 2_097_152L).toInt()
         val bytes = reader.readAt(0L, size)
         WindowsInstallerEngine.verifyUefiNtfsBytes(bytes)
+        bytes
+    } finally {
+        runCatching { reader.close() }
+    }
+}
+
+private fun loadVerifiedBiosBootmgrAsset(explicitPath: String?): ByteArray {
+    val candidate =
+        listOfNotNull(
+            explicitPath?.takeIf { it.isNotBlank() },
+            "packaging/bios/bios-bootmgr.img",
+            "../packaging/bios/bios-bootmgr.img",
+            "bios-bootmgr.img",
+        ).firstNotNullOfOrNull { path ->
+            openPlatformSeekableReader(path).getOrNull()?.let { reader -> path to reader }
+        } ?: throw FlashStepException(
+            code = "MISSING_ASSET",
+            message = "Required Legacy BIOS bootloader image ('bios-bootmgr.img') was not found.",
+        )
+
+    val (_, reader) = candidate
+    return try {
+        val size = reader.sizeBytes().coerceIn(0L, 1_048_576L).toInt()
+        val bytes = reader.readAt(0L, size)
+        WindowsInstallerEngine.verifyBiosBootmgrBytes(bytes)
         bytes
     } finally {
         runCatching { reader.close() }

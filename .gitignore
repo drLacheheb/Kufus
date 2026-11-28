@@ -58,6 +58,7 @@ local.properties
 *.iso
 *.img
 !packaging/uefi/uefi-ntfs.img
+!packaging/bios/bios-bootmgr.img
 *.vhd
 *.vhdx
 *.raw

@@ -155,6 +155,7 @@ data class WindowsFlashRequest(
     val ejectAfterWrite: Boolean = true,
     val userExperience: WindowsUserExperienceOptions = WindowsUserExperienceOptions(),
     val uefiNtfsImagePath: String? = null,
+    val biosBootmgrImagePath: String? = null,
     val eventLogPath: String? = null,
 )
 

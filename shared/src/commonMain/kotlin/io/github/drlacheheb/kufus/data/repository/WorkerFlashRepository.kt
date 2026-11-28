@@ -2,6 +2,7 @@ package io.github.drlacheheb.kufus.data.repository
 
 import io.github.drlacheheb.kufus.disk.flash.FlashRequest
 import io.github.drlacheheb.kufus.disk.model.FilesystemType
+import io.github.drlacheheb.kufus.disk.model.PartitionScheme
 import io.github.drlacheheb.kufus.disk.model.WindowsFlashRequest
 import io.github.drlacheheb.kufus.disk.model.WorkerEvent
 import io.github.drlacheheb.kufus.domain.repository.FlashRepository
@@ -46,10 +47,18 @@ class WorkerFlashRepository(
                 request.filesystem == FilesystemType.NTFS -> workerLocator.locateCompanionFile("uefi-ntfs.img")
                 else -> null
             }
+        val resolvedBiosBootmgr =
+            when {
+                !request.biosBootmgrImagePath.isNullOrBlank() -> request.biosBootmgrImagePath
+                request.partitionScheme == PartitionScheme.MBR -> workerLocator.locateCompanionFile("bios-bootmgr.img")
+                else -> null
+            }
         return executor.execute(
             failureCode = "WINDOWS_FLASH_FAILED",
             failureVerb = "Windows installer preparation",
-            buildArguments = { eventLogPath -> buildWindowsFlashArguments(request, resolvedUefiNtfs, eventLogPath) },
+            buildArguments = { eventLogPath ->
+                buildWindowsFlashArguments(request, resolvedUefiNtfs, resolvedBiosBootmgr, eventLogPath)
+            },
         )
     }
 }
@@ -79,6 +88,7 @@ internal fun buildFlashArguments(
 internal fun buildWindowsFlashArguments(
     request: WindowsFlashRequest,
     resolvedUefiNtfsPath: String?,
+    resolvedBiosBootmgrPath: String?,
     eventLogPath: String?,
 ): List<String> =
     buildList {
@@ -104,6 +114,10 @@ internal fun buildWindowsFlashArguments(
         appendWindowsUserExperienceArgs(request)
         resolvedUefiNtfsPath?.takeIf { it.isNotBlank() }?.let { asset ->
             add("--uefi-ntfs")
+            add(asset)
+        }
+        resolvedBiosBootmgrPath?.takeIf { it.isNotBlank() }?.let { asset ->
+            add("--bios-bootmgr")
             add(asset)
         }
         if (!eventLogPath.isNullOrBlank()) {

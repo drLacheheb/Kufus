@@ -30,7 +30,11 @@ import io.github.drlacheheb.kufus.disk.partition.PartitionSpec
 import io.github.drlacheheb.kufus.disk.partition.PartitionTableBuilder
 
 const val UEFI_NTFS_EXPECTED_SHA256 = "72683fa1250eeea772d3399277b434d4e55ba8dd0dc926e52d817e701fc2eb9e"
+const val BIOS_BOOTMGR_EXPECTED_SHA256 = "2c4245b19251dc33e148f3662eb4aca641a20304f6ac9bf032cf9b83b6fb8094"
+const val BIOS_BOOTMGR_EXPECTED_SIZE_BYTES = 150_528L
 private const val UEFI_NTFS_EXPECTED_SIZE_BYTES = 1_048_576L
+private const val BIOS_MBR_SECTOR_BYTES = 512
+private const val BIOS_MBR_BOOTSTRAP_BYTES = 440
 private const val WINDOWS_COPY_CHUNK_BYTES = 2_097_152
 private const val WINDOWS_PROGRESS_INTERVAL_MS = 150L
 private const val MILLIS_PER_SECOND = 1_000L
@@ -68,8 +72,9 @@ private val windowsInstallerImagePaths =
     )
 
 /**
- * Coordinates UEFI Windows installer USB creation: single FAT32 (with pure-Kotlin WIM splitting)
- * or dual-partition NTFS + verified `UEFI:NTFS` FAT ESP, ISO extraction, and `autounattend.xml`.
+ * Coordinates Windows installer USB creation: single FAT32 (with pure-Kotlin WIM splitting) or
+ * dual-partition NTFS + verified `UEFI:NTFS` FAT ESP, optional Legacy BIOS MBR bootloader
+ * (`bios-bootmgr.img` in LBA 0 + post-MBR gap), ISO extraction, and Rufus-aligned unattend XML.
  */
 object WindowsInstallerEngine {
     @Suppress("LongParameterList")
@@ -86,10 +91,20 @@ object WindowsInstallerEngine {
             filesystem: FilesystemType,
         ) -> MountedPartitionHandle,
         uefiNtfsVerifier: (ByteArray?) -> Unit = ::verifyUefiNtfsBytes,
+        biosBootmgrBytes: ByteArray? = null,
+        biosBootmgrVerifier: (ByteArray?) -> Unit = ::verifyBiosBootmgrBytes,
         formatterRegistry: PartitionFormatterRegistry = PartitionFormatterRegistry.Default,
     ): WorkerEvent.Completed {
         val startMs = clockMs()
-        val archive = openValidatedWindowsArchive(isoReader, request, uefiNtfsBytes, uefiNtfsVerifier)
+        val archive =
+            openValidatedWindowsArchive(
+                isoReader = isoReader,
+                request = request,
+                uefiNtfsBytes = uefiNtfsBytes,
+                uefiNtfsVerifier = uefiNtfsVerifier,
+                biosBootmgrBytes = biosBootmgrBytes,
+                biosBootmgrVerifier = biosBootmgrVerifier,
+            )
         val meta = extractArchiveMetadataOrThrow(archive, isoReader, request)
         val alignedChunk = ((WINDOWS_COPY_CHUNK_BYTES + target.sectorSizeBytes - 1) / target.sectorSizeBytes) * target.sectorSizeBytes
         val zeroBuffer = ByteArray(alignedChunk)
@@ -106,6 +121,7 @@ object WindowsInstallerEngine {
                     target = target,
                     zeroBuffer = zeroBuffer,
                     uefiNtfsBytes = uefiNtfsBytes,
+                    biosBootmgrBytes = biosBootmgrBytes,
                     startMs = startMs,
                     clockMs = clockMs,
                     shouldCancel = shouldCancel,
@@ -135,11 +151,14 @@ object WindowsInstallerEngine {
         )
     }
 
+    @Suppress("LongParameterList")
     private fun openValidatedWindowsArchive(
         isoReader: SeekableByteReader,
         request: WindowsFlashRequest,
         uefiNtfsBytes: ByteArray?,
         uefiNtfsVerifier: (ByteArray?) -> Unit,
+        biosBootmgrBytes: ByteArray?,
+        biosBootmgrVerifier: (ByteArray?) -> Unit,
     ): OpenedIsoUdfArchive {
         if (request.filesystem == FilesystemType.NTFS) {
             uefiNtfsVerifier(uefiNtfsBytes)
@@ -148,6 +167,9 @@ object WindowsInstallerEngine {
                 code = "UNSUPPORTED_FILESYSTEM",
                 message = "Windows installer requires FAT32 or NTFS filesystem.",
             )
+        }
+        if (request.partitionScheme == PartitionScheme.MBR) {
+            biosBootmgrVerifier(biosBootmgrBytes)
         }
         return IsoUdfReader.open(isoReader)
             ?: throw FlashStepException("INVALID_ISO", "Unable to read ISO/UDF filesystem from '${request.imagePath}'.")
@@ -193,6 +215,7 @@ object WindowsInstallerEngine {
             isWimSplittable = true,
             hasExistingUnattendXml = fileEntries.any { it.relativePath.equals("autounattend.xml", ignoreCase = true) },
             versionFamily = wimDescriptor.versionFamily,
+            minorVersion = wimDescriptor.minorVersion,
             buildNumber = wimDescriptor.buildNumber,
             architecture = architecture,
             defaultLanguage = wimDescriptor.defaultLanguage,
@@ -220,12 +243,29 @@ object WindowsInstallerEngine {
         }
     }
 
+    fun verifyBiosBootmgrBytes(biosBootmgrBytes: ByteArray?) {
+        val error =
+            when {
+                biosBootmgrBytes == null ->
+                    "MISSING_ASSET" to "Required Legacy BIOS bootloader image ('bios-bootmgr.img') was not found."
+                biosBootmgrBytes.size.toLong() != BIOS_BOOTMGR_EXPECTED_SIZE_BYTES ->
+                    "CORRUPT_ASSET" to "Legacy BIOS bootloader size mismatch (expected $BIOS_BOOTMGR_EXPECTED_SIZE_BYTES bytes)."
+                Sha256().apply { update(biosBootmgrBytes) }.digest().toLowerHex() != BIOS_BOOTMGR_EXPECTED_SHA256 ->
+                    "CORRUPT_ASSET" to "Legacy BIOS bootloader SHA-256 verification failed."
+                else -> null
+            }
+        if (error != null) {
+            throw FlashStepException(code = error.first, message = error.second)
+        }
+    }
+
     @Suppress("LongParameterList")
     private fun partitionAndFormatWindowsDrive(
         request: WindowsFlashRequest,
         target: BlockFlashTarget,
         zeroBuffer: ByteArray,
         uefiNtfsBytes: ByteArray?,
+        biosBootmgrBytes: ByteArray?,
         startMs: Long,
         clockMs: () -> Long,
         shouldCancel: () -> Boolean,
@@ -252,8 +292,8 @@ object WindowsInstallerEngine {
         onEvent(WorkerEvent.Progress(FlashPhase.PARTITIONING, 0L, 0L, 0L))
         ensureNotCancelled(shouldCancel)
 
-        val specs = buildWindowsPartitionSpecs(spans, cleanLabel, isDualNtfs)
-        writeWindowsPartitionTable(target, specs, request.partitionScheme)
+        val specs = buildWindowsPartitionSpecs(spans, cleanLabel, isDualNtfs, markDataActive = request.partitionScheme == PartitionScheme.MBR)
+        writeWindowsPartitionTable(target, specs, request.partitionScheme, biosBootmgrBytes)
         if (isDualNtfs) {
             val espBytes = checkNotNull(uefiNtfsBytes)
             target.writeAt(checkNotNull(spans.dualSpans).uefiNtfsSpan.startByteOffset, espBytes, espBytes.size)
@@ -295,26 +335,33 @@ object WindowsInstallerEngine {
         spans: ComputedWindowsSpans,
         cleanLabel: String,
         isDualNtfs: Boolean,
+        markDataActive: Boolean,
     ): List<PartitionSpec> =
         if (isDualNtfs) {
             val dual = checkNotNull(spans.dualSpans)
             listOf(
-                PartitionSpec(dual.dataSpan, FilesystemType.NTFS, cleanLabel, PartitionRole.DATA),
+                PartitionSpec(dual.dataSpan, FilesystemType.NTFS, cleanLabel, PartitionRole.DATA, active = markDataActive),
                 PartitionSpec(dual.uefiNtfsSpan, FilesystemType.FAT32, "UEFI_NTFS", PartitionRole.EFI_SYSTEM),
             )
         } else {
-            listOf(PartitionSpec(spans.dataSpan, FilesystemType.FAT32, cleanLabel, PartitionRole.DATA))
+            listOf(PartitionSpec(spans.dataSpan, FilesystemType.FAT32, cleanLabel, PartitionRole.DATA, active = markDataActive))
         }
 
     private fun writeWindowsPartitionTable(
         target: BlockFlashTarget,
         specs: List<PartitionSpec>,
         scheme: PartitionScheme,
+        biosBootmgrBytes: ByteArray?,
     ) {
         when (scheme) {
             PartitionScheme.MBR -> {
-                val mbr = PartitionTableBuilder.buildMultiPartitionMbrSector(specs)
+                val bootstrap =
+                    biosBootmgrBytes?.takeIf { it.size >= BIOS_MBR_SECTOR_BYTES }?.copyOfRange(0, BIOS_MBR_BOOTSTRAP_BYTES)
+                val mbr = PartitionTableBuilder.buildMultiPartitionMbrSector(specs, bootstrapCode = bootstrap)
                 target.writeAt(0L, mbr, mbr.size)
+                if (biosBootmgrBytes != null && biosBootmgrBytes.size > BIOS_MBR_SECTOR_BYTES) {
+                    writeLegacyBiosCoreGap(target, specs.first().span.startByteOffset, biosBootmgrBytes)
+                }
             }
             PartitionScheme.GPT -> {
                 val gpt = PartitionTableBuilder.buildMultiPartitionGptLayout(specs)
@@ -327,6 +374,22 @@ object WindowsInstallerEngine {
             }
         }
         target.syncAndFlush()
+    }
+
+    private fun writeLegacyBiosCoreGap(
+        target: BlockFlashTarget,
+        firstPartitionOffsetBytes: Long,
+        biosBootmgrBytes: ByteArray,
+    ) {
+        val coreBytes = biosBootmgrBytes.copyOfRange(BIOS_MBR_SECTOR_BYTES, biosBootmgrBytes.size)
+        val coreOffset = BIOS_MBR_SECTOR_BYTES.toLong()
+        if (target.sectorSizeBytes != BIOS_MBR_SECTOR_BYTES || coreOffset + coreBytes.size > firstPartitionOffsetBytes) {
+            throw FlashStepException(
+                code = "BIOS_GAP_TOO_SMALL",
+                message = "Target drive geometry cannot hold the Legacy BIOS bootloader in the post-MBR gap.",
+            )
+        }
+        target.writeAt(coreOffset, coreBytes, coreBytes.size)
     }
 
     private fun runWindowsFilesystemFormat(

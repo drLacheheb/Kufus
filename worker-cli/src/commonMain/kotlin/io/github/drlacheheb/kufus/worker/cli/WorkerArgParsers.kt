@@ -183,6 +183,7 @@ internal object WorkerArgParsers {
         var localUser: String? = null
         var localeTag: String? = null
         var uefiNtfsPath: String? = null
+        var biosBootmgrPath: String? = null
         var eventLogPath: String? = null
 
         fun buildRequest(): WindowsFlashRequest =
@@ -205,6 +206,7 @@ internal object WorkerArgParsers {
                         regionalLocaleTag = localeTag,
                     ),
                 uefiNtfsImagePath = uefiNtfsPath,
+                biosBootmgrImagePath = biosBootmgrPath,
                 eventLogPath = eventLogPath,
             )
     }
@@ -261,6 +263,7 @@ internal object WorkerArgParsers {
             "--local-user" -> state.localUser = requireArgValue(args, index, token)
             "--locale" -> state.localeTag = requireArgValue(args, index, token)
             "--uefi-ntfs" -> state.uefiNtfsPath = requireArgValue(args, index, token)
+            "--bios-bootmgr" -> state.biosBootmgrPath = requireArgValue(args, index, token)
             "--event-log" -> state.eventLogPath = requireArgValue(args, index, token)
             else -> return null
         }
