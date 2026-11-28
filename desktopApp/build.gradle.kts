@@ -6,6 +6,7 @@ import org.jetbrains.compose.desktop.application.tasks.AbstractJPackageTask
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.attribute.PosixFilePermissions
+import java.util.zip.ZipInputStream
 
 plugins {
     alias(libs.plugins.kotlinJvm)
@@ -98,7 +99,91 @@ val semver =
         .gradleProperty("kufus.packageVersion")
         .orElse(releaseVersion.substringBefore("-"))
         .get()
+val linuxAppRelease = computeMonotonicLinuxRelease(releaseVersion)
 val appResourcesDir = layout.buildDirectory.dir("appResources")
+
+fun computeMonotonicLinuxRelease(version: String): String {
+    val preRelease = version.substringAfter("-", "").lowercase()
+    if (preRelease.isEmpty()) return "2"
+    val trailingMatch = Regex("(\\d+)$").find(preRelease)
+    val trailingNum = trailingMatch?.groupValues?.get(1)?.toIntOrNull() ?: 0
+    return when {
+        preRelease.startsWith("alpha") -> "1.0.$trailingNum"
+        preRelease.startsWith("beta") -> "1.1.$trailingNum"
+        preRelease.startsWith("rc") -> "1.2.$trailingNum"
+        else -> "1.3.$trailingNum"
+    }
+}
+
+fun extractMainWxsFromJmod(javaHomeDir: File): String {
+    val jmodFile = File(javaHomeDir, "jmods/jdk.jpackage.jmod")
+    require(jmodFile.isFile) { "Expected jpackage jmod at ${jmodFile.absolutePath}" }
+    jmodFile.inputStream().buffered().use { raw ->
+        // JMOD files begin with a 4-byte magic/version header ("JM\x01\x00") before the ZIP stream.
+        val header = ByteArray(4)
+        require(raw.read(header) == 4 && header[0] == 'J'.code.toByte() && header[1] == 'M'.code.toByte()) {
+            "Unexpected JMOD header in ${jmodFile.absolutePath}"
+        }
+        ZipInputStream(raw).use { zis ->
+            while (true) {
+                val entry = zis.nextEntry ?: break
+                if (entry.name.endsWith("/resources/main.wxs")) {
+                    return zis.readBytes().toString(Charsets.UTF_8)
+                }
+            }
+        }
+    }
+    error("Could not find main.wxs inside ${jmodFile.absolutePath}")
+}
+
+fun patchWxsForSameVersionUpgrades(wxsContent: String): String {
+    // Enable AllowSameVersionUpgrades="yes" on MajorUpgrade tags that do not already set AllowDowngrades="yes"
+    // (WiX v3 forbids setting both AllowDowngrades="yes" and AllowSameVersionUpgrades="yes" — CNDL1136).
+    val majorUpgradeRegex = Regex("<MajorUpgrade\\b([^>]*?)(/?)>")
+    var patched =
+        majorUpgradeRegex.replace(wxsContent) { match ->
+            val attrs = match.groupValues[1]
+            val slash = match.groupValues[2]
+            if (attrs.contains(Regex("""AllowDowngrades\s*=\s*"yes"""", RegexOption.IGNORE_CASE))) {
+                match.value
+            } else if (attrs.contains(Regex("""AllowSameVersionUpgrades\s*=""", RegexOption.IGNORE_CASE))) {
+                val updated =
+                    attrs.replace(
+                        Regex("""AllowSameVersionUpgrades\s*=\s*"[^"]*"""", RegexOption.IGNORE_CASE),
+                        """AllowSameVersionUpgrades="yes"""",
+                    )
+                "<MajorUpgrade$updated$slash>"
+            } else {
+                val trimmed = attrs.trimEnd()
+                """<MajorUpgrade$trimmed AllowSameVersionUpgrades="yes" $slash>"""
+            }
+        }
+
+    // Fallback for JDK templates that use <UpgradeVersion ... Maximum="$(var.JpAppVersion)" ... IncludeMaximum="no" />.
+    if (patched == wxsContent) {
+        val upgradeVersionRegex = Regex("<UpgradeVersion\\b([^>]*Maximum\\s*=\\s*\"\\$\\(var\\.JpAppVersion\\)\"[^>]*?)(/?)>")
+        patched =
+            upgradeVersionRegex.replace(wxsContent) { match ->
+                val attrs = match.groupValues[1]
+                val slash = match.groupValues[2]
+                val updated =
+                    if (attrs.contains(Regex("""IncludeMaximum\s*=""", RegexOption.IGNORE_CASE))) {
+                        attrs.replace(
+                            Regex("""IncludeMaximum\s*=\s*"no"""", RegexOption.IGNORE_CASE),
+                            """IncludeMaximum="yes"""",
+                        )
+                    } else {
+                        """${attrs.trimEnd()} IncludeMaximum="yes" """
+                    }
+                "<UpgradeVersion$updated$slash>"
+            }
+    }
+
+    require(patched != wxsContent) {
+        "Unable to patch main.wxs for same-version MSI upgrades; inspect JDK jpackage main.wxs template."
+    }
+    return patched
+}
 val workerBinRoot = rootProject.layout.projectDirectory.dir("worker-cli/build/bin")
 val workerDebugDir = workerBinRoot.dir("${targetWorker.kotlinNativeTarget}/debugExecutable")
 val workerReleaseDir = workerBinRoot.dir("${targetWorker.kotlinNativeTarget}/releaseExecutable")
@@ -173,6 +258,7 @@ compose.desktop {
             }
             linux {
                 packageName = "kufus"
+                appRelease = linuxAppRelease
                 menuGroup = "Utility;"
                 appCategory = "Utility"
                 shortcut = true
@@ -257,20 +343,28 @@ afterEvaluate {
 
                 val originalLines = argsFile.readLines()
                 val patchedLines = mutableListOf<String>()
+                val resourceDirArg = customResourceDir.absolutePath.replace('\\', '/')
+                var replacedResourceDir = false
                 var idx = 0
                 while (idx < originalLines.size) {
                     val line = originalLines[idx]
                     if (line == "--resource-dir" && idx + 1 < originalLines.size) {
                         patchedLines += line
-                        patchedLines += "\"${customResourceDir.absolutePath}\""
+                        patchedLines += "\"$resourceDirArg\""
+                        replacedResourceDir = true
                         idx += 2
                     } else if (line.startsWith("--resource-dir=")) {
-                        patchedLines += "--resource-dir=\"${customResourceDir.absolutePath}\""
+                        patchedLines += "--resource-dir=\"$resourceDirArg\""
+                        replacedResourceDir = true
                         idx += 1
                     } else {
                         patchedLines += line
                         idx += 1
                     }
+                }
+                if (!replacedResourceDir) {
+                    patchedLines += "--resource-dir"
+                    patchedLines += "\"$resourceDirArg\""
                 }
                 val patchedArgsFile = composeTmpDir.resolve("$taskName.custom.args.txt")
                 patchedArgsFile.writeText(patchedLines.joinToString("\n"))
@@ -289,6 +383,86 @@ afterEvaluate {
                 val exitCode = process.waitFor()
                 if (exitCode != 0) {
                     error("Custom jpackage execution failed with exit code $exitCode for $taskName")
+                }
+            }
+        } else if (targetFormat == TargetFormat.Msi) {
+            val taskName = name
+            doLast {
+                val argsFile = composeTmpDir.resolve("$taskName.args.txt")
+                if (!argsFile.isFile) {
+                    return@doLast
+                }
+
+                val customResourceDir = composeTmpDir.resolve("$taskName-custom-resources")
+                customResourceDir.deleteRecursively()
+                customResourceDir.mkdirs()
+
+                val originalLines = argsFile.readLines()
+                val existingResourceDirPath =
+                    originalLines.indices.firstNotNullOfOrNull { lineIdx ->
+                        val line = originalLines[lineIdx]
+                        when {
+                            line == "--resource-dir" && lineIdx + 1 < originalLines.size ->
+                                originalLines[lineIdx + 1].trim('"')
+                            line.startsWith("--resource-dir=") ->
+                                line.removePrefix("--resource-dir=").trim('"')
+                            else -> null
+                        }
+                    }
+                existingResourceDirPath?.let(::File)?.takeIf { it.isDirectory }?.listFiles()?.forEach { file ->
+                    if (file.isFile) {
+                        file.copyTo(customResourceDir.resolve(file.name), overwrite = true)
+                    }
+                }
+
+                val jdkHomeDir = File(javaHome.get())
+                val rawMainWxs = extractMainWxsFromJmod(jdkHomeDir)
+                val patchedMainWxs = patchWxsForSameVersionUpgrades(rawMainWxs)
+                customResourceDir.resolve("main.wxs").writeText(patchedMainWxs, Charsets.UTF_8)
+
+                val patchedLines = mutableListOf<String>()
+                val resourceDirArg = customResourceDir.absolutePath.replace('\\', '/')
+                var replacedResourceDir = false
+                var idx = 0
+                while (idx < originalLines.size) {
+                    val line = originalLines[idx]
+                    if (line == "--resource-dir" && idx + 1 < originalLines.size) {
+                        patchedLines += line
+                        patchedLines += "\"$resourceDirArg\""
+                        replacedResourceDir = true
+                        idx += 2
+                    } else if (line.startsWith("--resource-dir=")) {
+                        patchedLines += "--resource-dir=\"$resourceDirArg\""
+                        replacedResourceDir = true
+                        idx += 1
+                    } else {
+                        patchedLines += line
+                        idx += 1
+                    }
+                }
+                if (!replacedResourceDir) {
+                    patchedLines += "--resource-dir"
+                    patchedLines += "\"$resourceDirArg\""
+                }
+                val patchedArgsFile = composeTmpDir.resolve("$taskName.custom.args.txt")
+                patchedArgsFile.writeText(patchedLines.joinToString("\n"))
+
+                val destDirFile = destinationDir.get().asFile
+                destDirFile.listFiles()?.filter { it.extension.equals("msi", ignoreCase = true) }?.forEach { file ->
+                    file.delete()
+                }
+
+                val jpackageExe =
+                    File(jdkHomeDir, "bin/jpackage.exe").takeIf { it.isFile }
+                        ?: File(jdkHomeDir, "bin/jpackage")
+                val process =
+                    ProcessBuilder(
+                        jpackageExe.absolutePath,
+                        "@${patchedArgsFile.absolutePath}",
+                    ).inheritIO().start()
+                val exitCode = process.waitFor()
+                if (exitCode != 0) {
+                    error("Custom jpackage MSI execution failed with exit code $exitCode for $taskName")
                 }
             }
         }
