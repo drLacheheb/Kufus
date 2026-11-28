@@ -241,6 +241,7 @@ compose.desktop {
             modules(
                 "java.base",
                 "java.desktop",
+                "java.prefs",
                 "jdk.unsupported",
             )
 

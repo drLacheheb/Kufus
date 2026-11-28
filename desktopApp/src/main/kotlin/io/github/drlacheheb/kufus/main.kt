@@ -24,6 +24,7 @@ import com.arkivanov.essenty.lifecycle.LifecycleRegistry
 import com.arkivanov.essenty.lifecycle.destroy
 import io.github.drlacheheb.kufus.data.process.CommandRunner
 import io.github.drlacheheb.kufus.di.appModule
+import io.github.drlacheheb.kufus.domain.repository.AppPreferencesRepository
 import io.github.drlacheheb.kufus.host.hostPlatformModule
 import io.github.drlacheheb.kufus.ui.components.LocalWindowActions
 import io.github.drlacheheb.kufus.ui.components.WindowActions
@@ -79,6 +80,7 @@ fun main() {
 
     val lifecycle = LifecycleRegistry()
     val flasherFactory = koin.get<FlasherComponent.Factory>()
+    val appPreferences = koin.get<AppPreferencesRepository>()
 
     val rootComponent =
         runOnUiThread {
@@ -93,6 +95,8 @@ fun main() {
             KufusMainWindow(
                 rootComponent = rootComponent,
                 lifecycle = lifecycle,
+                initialDarkTheme = appPreferences.getDarkTheme() ?: true,
+                onDarkThemeChange = appPreferences::setDarkTheme,
                 onExit = ::exitApplication,
             )
         }
@@ -124,6 +128,8 @@ private fun computeMaxWindowHeightDp(window: AwtWindow): Dp {
 private fun KufusMainWindow(
     rootComponent: RootComponent,
     lifecycle: LifecycleRegistry,
+    initialDarkTheme: Boolean,
+    onDarkThemeChange: (Boolean) -> Unit,
     onExit: () -> Unit,
 ) {
     val windowState =
@@ -131,7 +137,7 @@ private fun KufusMainWindow(
             size = DpSize(WINDOW_WIDTH_DP.dp, INITIAL_WINDOW_HEIGHT_DP.dp),
             position = WindowPosition.Aligned(Alignment.Center),
         )
-    var isDarkTheme by remember { mutableStateOf(true) }
+    var isDarkTheme by remember(initialDarkTheme) { mutableStateOf(initialDarkTheme) }
 
     val windowIcon =
         remember {
@@ -183,7 +189,11 @@ private fun KufusMainWindow(
                 rootComponent = rootComponent,
                 isDarkTheme = isDarkTheme,
                 showWindowBorder = true,
-                onToggleTheme = { isDarkTheme = !isDarkTheme },
+                onToggleTheme = {
+                    val nextDarkTheme = !isDarkTheme
+                    isDarkTheme = nextDarkTheme
+                    onDarkThemeChange(nextDarkTheme)
+                },
                 onCloseApp = onExit,
             )
         }

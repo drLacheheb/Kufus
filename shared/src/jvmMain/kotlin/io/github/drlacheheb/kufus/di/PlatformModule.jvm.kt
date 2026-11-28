@@ -1,6 +1,7 @@
 package io.github.drlacheheb.kufus.di
 
 import io.github.drlacheheb.kufus.data.picker.AwtImageFilePicker
+import io.github.drlacheheb.kufus.data.preferences.JvmAppPreferencesRepository
 import io.github.drlacheheb.kufus.data.process.CommandRunner
 import io.github.drlacheheb.kufus.data.process.ProcessCommandRunner
 import io.github.drlacheheb.kufus.data.repository.DefaultWorkerExecutableLocator
@@ -14,6 +15,7 @@ import io.github.drlacheheb.kufus.data.repository.WorkerFlashRepository
 import io.github.drlacheheb.kufus.data.repository.WorkerFormatRepository
 import io.github.drlacheheb.kufus.disk.format.core.resolveHostOsKind
 import io.github.drlacheheb.kufus.disk.model.HostOsKind
+import io.github.drlacheheb.kufus.domain.repository.AppPreferencesRepository
 import io.github.drlacheheb.kufus.domain.repository.DiskRepository
 import io.github.drlacheheb.kufus.domain.repository.FlashRepository
 import io.github.drlacheheb.kufus.domain.repository.FormatRepository
@@ -33,6 +35,7 @@ actual fun platformModule(): Module =
         single<ImageRepository> { JvmImageRepository() }
         single<FlashEventLogFactory> { JvmFlashEventLogFactory() }
         single<HostUserEnvironment> { JvmHostUserEnvironment() }
+        single<AppPreferencesRepository> { JvmAppPreferencesRepository() }
         single<HostOsKind> { resolveHostOsKind(System.getProperty("os.name").orEmpty()) }
         single<FlashRepository> {
             WorkerFlashRepository(
