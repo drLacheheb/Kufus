@@ -163,23 +163,25 @@ object MsiWxsPatcher {
                 }
             }
 
-        // Fallback for JDK templates that use <UpgradeVersion ... Maximum="$(var.JpAppVersion)" ... IncludeMaximum="no" />.
+        // Fallback for OpenJDK jpackage templates that use <Upgrade><UpgradeVersion .../></Upgrade>:
+        // - JP_UPGRADABLE_FOUND (Maximum="$(var.JpAppVersion)"): set IncludeMaximum="yes" so same-version builds upgrade in-place.
+        // - JP_DOWNGRADABLE_FOUND (Minimum="$(var.JpAppVersion)"): set IncludeMinimum="no" so same-version does not trigger JpDisallowDowngrade.
         if (patched == wxsContent) {
-            val upgradeVersionRegex = Regex("<UpgradeVersion\\b([^>]*Maximum\\s*=\\s*\"\\$\\(var\\.JpAppVersion\\)\"[^>]*?)(/?)>")
+            val upgradeVersionTagRegex = Regex("<UpgradeVersion\\b([^>]*?)(/?)>")
+            val versionVarPattern = """"\$\(var\.Jp(?:App|Product)Version\)""""
+            val maximumRegex = Regex("""Maximum\s*=\s*$versionVarPattern""", RegexOption.IGNORE_CASE)
+            val minimumRegex = Regex("""Minimum\s*=\s*$versionVarPattern""", RegexOption.IGNORE_CASE)
             patched =
-                upgradeVersionRegex.replace(wxsContent) { match ->
+                upgradeVersionTagRegex.replace(wxsContent) { match ->
                     val attrs = match.groupValues[1]
                     val slash = match.groupValues[2]
-                    val updated =
-                        if (attrs.contains(Regex("""IncludeMaximum\s*=""", RegexOption.IGNORE_CASE))) {
-                            attrs.replace(
-                                Regex("""IncludeMaximum\s*=\s*"no"""", RegexOption.IGNORE_CASE),
-                                """IncludeMaximum="yes"""",
-                            )
-                        } else {
-                            """${attrs.trimEnd()} IncludeMaximum="yes" """
+                    val updatedAttrs =
+                        when {
+                            attrs.contains(maximumRegex) -> replaceOrAppendWxsAttr(attrs, "IncludeMaximum", "yes")
+                            attrs.contains(minimumRegex) -> replaceOrAppendWxsAttr(attrs, "IncludeMinimum", "no")
+                            else -> attrs
                         }
-                    "<UpgradeVersion$updated$slash>"
+                    "<UpgradeVersion$updatedAttrs$slash>"
                 }
         }
 
@@ -187,6 +189,19 @@ object MsiWxsPatcher {
             "Unable to patch main.wxs for same-version MSI upgrades; inspect JDK jpackage main.wxs template."
         }
         return patched
+    }
+
+    private fun replaceOrAppendWxsAttr(
+        attrs: String,
+        attrName: String,
+        attrValue: String,
+    ): String {
+        val existingRegex = Regex("""$attrName\s*=\s*"[^"]*"""", RegexOption.IGNORE_CASE)
+        return if (attrs.contains(existingRegex)) {
+            attrs.replace(existingRegex, """$attrName="$attrValue"""")
+        } else {
+            """${attrs.trimEnd()} $attrName="$attrValue" """
+        }
     }
 }
 val workerBinRoot = rootProject.layout.projectDirectory.dir("worker-cli/build/bin")
