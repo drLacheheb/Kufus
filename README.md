@@ -35,11 +35,21 @@
   <tr>
     <td align="center" width="50%">
       <img src="docs/screenshots/kufus-windows-experience.png" alt="Kufus Windows User Experience customization dialog" width="380" /><br />
-      <sub><b>Windows User Experience</b> — Automated <code>autounattend.xml</code> options</sub>
+      <sub><b>Windows User Experience</b> — Automated <code>unattend.xml</code> &amp; BitLocker options</sub>
     </td>
     <td align="center" width="50%">
       <img src="docs/screenshots/kufus-format-mode.png" alt="Kufus Drive Formatter" width="380" /><br />
       <sub><b>Drive Formatter</b> — Pure-Kotlin GPT/MBR &amp; FAT32/exFAT/NTFS/ext4</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/kufus-about-updater.png" alt="Kufus About and In-App Updater dialog" width="380" /><br />
+      <sub><b>In-App Updater</b> — SHA-256 verified GitHub Releases &amp; pre-release toggle</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/kufus-image-details.png" alt="Kufus WIM Image Details and Legacy BIOS MBR mode" width="380" /><br />
+      <sub><b>Image Details &amp; Legacy MBR</b> — WIM OS/build detection (Vista–11) &amp; BIOS+UEFI boot</sub>
     </td>
   </tr>
 </table>
