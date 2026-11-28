@@ -6,9 +6,10 @@
 -keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod,SourceFile,LineNumberTable,Record,PermittedSubclasses
 -keep class kotlin.Metadata { *; }
 
-# Keep kotlinx.serialization generated serializers and worker IPC models
+# Keep kotlinx.serialization generated serializers and worker IPC / update DTO models
 -dontnote kotlinx.serialization.AnnotationsKt
 -keep class io.github.drlacheheb.kufus.disk.model.** { *; }
+-keep class io.github.drlacheheb.kufus.data.update.** { *; }
 -keep,includedescriptorclasses class io.github.drlacheheb.kufus.**$$serializer { *; }
 -keepclassmembers class io.github.drlacheheb.kufus.** {
     *** Companion;

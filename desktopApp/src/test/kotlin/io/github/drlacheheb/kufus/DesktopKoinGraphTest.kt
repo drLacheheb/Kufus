@@ -8,6 +8,7 @@ import io.github.drlacheheb.kufus.domain.repository.FlashRepository
 import io.github.drlacheheb.kufus.domain.repository.FormatRepository
 import io.github.drlacheheb.kufus.domain.repository.ImageFilePicker
 import io.github.drlacheheb.kufus.domain.repository.ImageRepository
+import io.github.drlacheheb.kufus.domain.repository.UpdateRepository
 import io.github.drlacheheb.kufus.host.ElevationLauncher
 import io.github.drlacheheb.kufus.host.WorkerBinarySpec
 import io.github.drlacheheb.kufus.host.hostPlatformModule
@@ -31,6 +32,7 @@ class DesktopKoinGraphTest {
             assertNotNull(koinApp.koin.get<ImageFilePicker>())
             assertNotNull(koinApp.koin.get<FlashRepository>())
             assertNotNull(koinApp.koin.get<FormatRepository>())
+            assertNotNull(koinApp.koin.get<UpdateRepository>())
             assertNotNull(koinApp.koin.get<AppPreferencesRepository>())
             assertNotNull(koinApp.koin.get<HostOsKind>())
             assertNotNull(koinApp.koin.get<FlasherComponent.Factory>())

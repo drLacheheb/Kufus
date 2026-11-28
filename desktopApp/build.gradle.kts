@@ -241,7 +241,9 @@ compose.desktop {
             modules(
                 "java.base",
                 "java.desktop",
+                "java.net.http",
                 "java.prefs",
+                "jdk.crypto.ec",
                 "jdk.unsupported",
             )
 

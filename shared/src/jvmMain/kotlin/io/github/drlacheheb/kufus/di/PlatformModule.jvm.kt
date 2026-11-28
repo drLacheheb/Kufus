@@ -13,6 +13,7 @@ import io.github.drlacheheb.kufus.data.repository.WorkerDiskRepository
 import io.github.drlacheheb.kufus.data.repository.WorkerExecutableLocator
 import io.github.drlacheheb.kufus.data.repository.WorkerFlashRepository
 import io.github.drlacheheb.kufus.data.repository.WorkerFormatRepository
+import io.github.drlacheheb.kufus.data.update.GitHubUpdateRepository
 import io.github.drlacheheb.kufus.disk.format.core.resolveHostOsKind
 import io.github.drlacheheb.kufus.disk.model.HostOsKind
 import io.github.drlacheheb.kufus.domain.repository.AppPreferencesRepository
@@ -22,6 +23,7 @@ import io.github.drlacheheb.kufus.domain.repository.FormatRepository
 import io.github.drlacheheb.kufus.domain.repository.HostUserEnvironment
 import io.github.drlacheheb.kufus.domain.repository.ImageFilePicker
 import io.github.drlacheheb.kufus.domain.repository.ImageRepository
+import io.github.drlacheheb.kufus.domain.repository.UpdateRepository
 import io.github.drlacheheb.kufus.host.HostCommandExecutor
 import org.koin.core.module.Module
 import org.koin.dsl.module
@@ -35,6 +37,7 @@ actual fun platformModule(): Module =
         single<ImageRepository> { JvmImageRepository() }
         single<FlashEventLogFactory> { JvmFlashEventLogFactory() }
         single<HostUserEnvironment> { JvmHostUserEnvironment() }
+        single<UpdateRepository> { GitHubUpdateRepository() }
         single<AppPreferencesRepository> { JvmAppPreferencesRepository() }
         single<HostOsKind> { resolveHostOsKind(System.getProperty("os.name").orEmpty()) }
         single<FlashRepository> {
