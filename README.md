@@ -55,11 +55,12 @@
   - Builds **GPT** and **MBR** partition tables directly in Kotlin with zero external formatter dependencies (`mkfs.*`, `newfs_exfat`, or `fmifs.dll` are not required).
   - Formats **Large FAT32** (> 32 GiB), **exFAT**, **NTFS**, and **ext4** with configurable cluster size, volume label sanitization, and quick or full zero-wipe modes.
 - **Windows ISO Installer Preparation**
-  - Pure-Kotlin ISO-9660 / UDF reader inspects Windows ISOs directly.
-  - Supports **NTFS + UEFI:NTFS** dual-partition bootable drives (using the bundled `uefi-ntfs.img`) and **FAT32 UEFI** with a built-in pure-Kotlin **WIM splitter** (`install.wim` → `install.swm`) when images exceed 4 GiB.
-  - Optional **Windows User Experience** customization (`\autounattend.xml`): bypass TPM/Secure Boot/RAM checks, skip Microsoft account requirements, disable telemetry, pre-create a local administrator account, and set regional locale defaults.
-- **Desktop-First UI & UX**
-  - Material 3 Dark and Light themes, custom window chrome, drag-and-drop image selection, hover tooltips, live transfer speed/ETA progress bar, and a selectable session operation log.
+  - Pure-Kotlin ISO-9660 / UDF reader and WIM XML metadata inspector detect Windows **Vista / 7 / 8 / 8.1 / 10 / 11** builds and target architectures (`amd64`, `x86`, `arm64`) directly.
+  - Supports **GPT (UEFI)** and **MBR (Legacy BIOS + UEFI)** dual-boot drives using bundled SHA-256-verified `uefi-ntfs.img` and `bios-bootmgr.img` bootloaders, plus a pure-Kotlin **WIM splitter** (`install.wim` → `install.swm`) for >4 GiB FAT32 images.
+  - Optional Rufus-aligned **Windows 10/11 User Experience** customization (`\autounattend.xml` or `sources\$OEM$\$$\Panther\unattend.xml`): bypass Windows 11 TPM/Secure Boot/RAM checks, skip Microsoft account requirements, disable telemetry, disable BitLocker automatic device encryption, pre-create a local administrator account, and set regional locale defaults (automatically skipped for legacy Vista–8.1 ISOs).
+- **Desktop-First UI & In-App Updater**
+  - Material 3 Dark and Light themes with persisted preferences, custom window chrome, drag-and-drop image selection, hover tooltips, live transfer speed/ETA progress bar, and a selectable session operation log.
+  - Built-in **GitHub Releases updater** with SHA-256 verification (`SHA256SUMS.txt`), optional pre-release channel toggle, portable archive support, and in-place installer upgrades.
 - **Privilege Separation & Drive Safety**
   - Unprivileged Compose UI invokes a compiled native worker (`kufus-worker`) only when elevated block-device access is needed.
   - Strict drive filtering excludes internal system disks, root/boot mounts, swap/LVM/device-mapper slaves, loopback devices, and macOS APFS virtual containers.
@@ -90,7 +91,7 @@ flowchart LR
 | :--- | :--- |
 | [`:desktopApp`](desktopApp) | Desktop JVM entry point, window lifecycle, Compose resources, and `jpackage` installers (`.deb`, `.rpm`, `.msi`, `.dmg`). |
 | [`:shared`](shared) | Compose Multiplatform UI, theme & reusable controls, Decompose navigation/state components, repositories (including direct JVM image inspection), and Koin DI graph. |
-| [`:disk-core`](disk-core) | Pure-Kotlin storage core: drive safety filters, OS disk parsers, GPT/MBR partitioning, FAT32/exFAT/NTFS/ext4 formatters, gzip/XZ/Zstd streaming decoders, ISO/UDF reader, WIM splitter, `autounattend.xml` generator, and SHA-256 verification. |
+| [`:disk-core`](disk-core) | Pure-Kotlin storage core: drive safety filters, OS disk parsers, GPT/MBR partitioning & Legacy BIOS MBR boot integration, FAT32/exFAT/NTFS/ext4 formatters, gzip/XZ/Zstd streaming decoders, ISO/UDF reader, WIM metadata inspector & splitter, Windows unattend XML generator, and SHA-256 verification. |
 | [`:worker-cli`](worker-cli) | Kotlin/Native CLI (`kufus-worker`) providing native block-device I/O, USB drive discovery/watching, Windows UAC elevation, and JSON-line progress reporting. |
 | [`:host:linux`](host/linux), [`:host:windows`](host/windows), [`:host:macos`](host/macos) | Per-OS elevation launchers and platform Koin modules. |
 
@@ -146,7 +147,7 @@ On Linux, `pkexec` uses a Polkit policy for cleaner privilege prompts targeting 
 
 ### Build Native Installers
 
-Packaging tasks automatically compile the release `kufus-worker` binary, bundle `uefi-ntfs.img` (and the Polkit policy on Linux), and invoke `jpackage`:
+Packaging tasks automatically compile the release `kufus-worker` binary, bundle `uefi-ntfs.img` and `bios-bootmgr.img` (plus the Polkit policy on Linux), and invoke `jpackage` / Inno Setup:
 
 ```bash
 # Linux
@@ -155,6 +156,7 @@ Packaging tasks automatically compile the release `kufus-worker` binary, bundle 
 
 # Windows
 gradlew.bat :desktopApp:packageMsi
+gradlew.bat :desktopApp:packageInnoSetup
 
 # macOS (Apple Silicon)
 ./gradlew :desktopApp:packageDmg
