@@ -14,6 +14,7 @@ import io.github.drlacheheb.kufus.disk.model.PartitionScheme
 import io.github.drlacheheb.kufus.disk.model.UsbDrive
 import io.github.drlacheheb.kufus.disk.model.WindowsFlashRequest
 import io.github.drlacheheb.kufus.disk.model.WindowsIsoMetadata
+import io.github.drlacheheb.kufus.disk.model.WindowsVersionFamily
 import io.github.drlacheheb.kufus.disk.model.WorkerEvent
 import io.github.drlacheheb.kufus.domain.repository.DiskRepository
 import io.github.drlacheheb.kufus.domain.repository.FlashRepository
@@ -490,6 +491,8 @@ class DefaultFlasherComponentTest {
                     isSplitRequiredForFat32 = true,
                     isWimSplittable = true,
                     hasExistingUnattendXml = false,
+                    versionFamily = WindowsVersionFamily.WINDOWS_11,
+                    buildNumber = 26_100,
                 )
             val winIso = ImageInfo("/Win11_24H2.iso", 6_500_000_000L, ImageFormat.WINDOWS_ISO, windowsMetadata = winMeta)
             val stream = MutableSharedFlow<WorkerEvent>()
@@ -540,6 +543,8 @@ class DefaultFlasherComponentTest {
             val winConfirm = component.state.value.flashState as FlashOperationState.ConfirmingWindows
             winConfirm.defaultUsername shouldBe "ali"
             winConfirm.defaultLocaleTag shouldBe "en-US"
+            winConfirm.versionFamily shouldBe WindowsVersionFamily.WINDOWS_11
+            winConfirm.options.bypassSystemRequirements shouldBe true
 
             val updatedOptions = winConfirm.options.copy(localAccountUsername = "ali", regionalLocaleTag = "en-US")
             component.onUpdateWindowsUserExperience(updatedOptions)
@@ -577,6 +582,44 @@ class DefaultFlasherComponentTest {
                     operationKind = ActiveOperationKind.FLASH,
                     summaryDetail = "GPT • FAT32 • CCCOMA_X64F",
                 )
+        }
+
+    @Test
+    fun windows10IsoDefaultsSystemRequirementBypassToFalse() =
+        runTest {
+            val testDispatcher = StandardTestDispatcher(testScheduler)
+            val usbDrive = UsbDrive(id = "/dev/sdb", name = "sdb", model = "SanDisk 32G", sizeBytes = 32_000_000_000L)
+            val win10Meta =
+                WindowsIsoMetadata(
+                    volumeLabel = "ESD-ISO",
+                    installImagePath = "sources/install.esd",
+                    installImageSizeBytes = 3_900_000_000L,
+                    largestFileBytes = 3_900_000_000L,
+                    totalPayloadBytes = 4_800_000_000L,
+                    versionFamily = WindowsVersionFamily.WINDOWS_10,
+                    buildNumber = 19_045,
+                )
+            val win10Iso = ImageInfo("/Win10_22H2.iso", 4_900_000_000L, ImageFormat.WINDOWS_ISO, windowsMetadata = win10Meta)
+            val component =
+                DefaultFlasherComponent(
+                    componentContext = DefaultComponentContext(lifecycle = LifecycleRegistry()),
+                    diskRepository =
+                        object : DiskRepository {
+                            override suspend fun listUsbDrives(): Result<List<UsbDrive>> = Result.success(listOf(usbDrive))
+                        },
+                    imageRepository = ImageRepository { Result.success(win10Iso) },
+                    hostOs = HostOsKind.LINUX,
+                    mainContext = testDispatcher,
+                )
+
+            component.onSelectImagePath("/Win10_22H2.iso")
+            advanceUntilIdle()
+            component.onRequestFlash()
+
+            val confirm = component.state.value.flashState as FlashOperationState.ConfirmingWindows
+            confirm.versionFamily shouldBe WindowsVersionFamily.WINDOWS_10
+            confirm.options.bypassSystemRequirements shouldBe false
+            confirm.options.bypassMicrosoftAccount shouldBe true
         }
 
     @Test

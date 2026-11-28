@@ -128,13 +128,15 @@ private fun extractWindowsMetadataIfInstaller(
     val largestFile = fileEntries.maxOfOrNull { it.sizeBytes } ?: 0L
     val totalPayload = fileEntries.sumOf { it.sizeBytes }
     val needsSplit = largestFile > FAT32_MAX_FILE_BYTES
+    val installEntryReader = IsoUdfReader.openEntryReader(reader, installEntry)
     val splittable =
         if (isWim) {
-            val wimReader = IsoUdfReader.openEntryReader(reader, installEntry)
-            !WimSplitter.inspectSplitCapability(wimReader).isSolidOrUnsupported
+            !WimSplitter.inspectSplitCapability(installEntryReader).isSolidOrUnsupported
         } else {
             false
         }
+    val wimDescriptor = WimMetadataInspector.inspect(installEntryReader)
+    val architecture = wimDescriptor.architecture ?: WimMetadataInspector.inferArchitectureFromArchiveEntries(archive.entries)
     val hasUnattend = fileEntries.any { it.relativePath.equals("autounattend.xml", ignoreCase = true) }
 
     return WindowsIsoMetadata(
@@ -146,6 +148,10 @@ private fun extractWindowsMetadataIfInstaller(
         isSplitRequiredForFat32 = needsSplit,
         isWimSplittable = splittable,
         hasExistingUnattendXml = hasUnattend,
+        versionFamily = wimDescriptor.versionFamily,
+        buildNumber = wimDescriptor.buildNumber,
+        architecture = architecture,
+        defaultLanguage = wimDescriptor.defaultLanguage,
     )
 }
 

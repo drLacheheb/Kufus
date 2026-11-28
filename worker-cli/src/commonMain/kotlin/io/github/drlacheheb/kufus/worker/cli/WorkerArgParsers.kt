@@ -179,6 +179,7 @@ internal object WorkerArgParsers {
         var bypassRequirements: Boolean = false
         var bypassMicrosoftAccount: Boolean = false
         var disableDataCollection: Boolean = false
+        var disableBitLocker: Boolean = false
         var localUser: String? = null
         var localeTag: String? = null
         var uefiNtfsPath: String? = null
@@ -199,6 +200,7 @@ internal object WorkerArgParsers {
                         bypassSystemRequirements = bypassRequirements,
                         bypassMicrosoftAccount = bypassMicrosoftAccount,
                         disableDataCollection = disableDataCollection,
+                        disableBitLocker = disableBitLocker,
                         localAccountUsername = localUser,
                         regionalLocaleTag = localeTag,
                     ),
@@ -233,6 +235,10 @@ internal object WorkerArgParsers {
             }
             token == "--disable-telemetry" -> {
                 state.disableDataCollection = true
+                index + 1
+            }
+            token == "--disable-bitlocker" -> {
+                state.disableBitLocker = true
                 index + 1
             }
             else -> throw IllegalArgumentException("Unknown --flash-windows argument: $token")

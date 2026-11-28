@@ -36,6 +36,22 @@ enum class CompressionFormat {
 }
 
 @Serializable
+enum class WindowsArchitecture(
+    val unattendValue: String,
+) {
+    AMD64("amd64"),
+    X86("x86"),
+    ARM64("arm64"),
+}
+
+@Serializable
+enum class WindowsVersionFamily {
+    WINDOWS_11,
+    WINDOWS_10,
+    UNKNOWN,
+}
+
+@Serializable
 data class WindowsIsoMetadata(
     val volumeLabel: String = "",
     val installImagePath: String = "",
@@ -45,6 +61,10 @@ data class WindowsIsoMetadata(
     val isSplitRequiredForFat32: Boolean = false,
     val isWimSplittable: Boolean = false,
     val hasExistingUnattendXml: Boolean = false,
+    val versionFamily: WindowsVersionFamily = WindowsVersionFamily.UNKNOWN,
+    val buildNumber: Int? = null,
+    val architecture: WindowsArchitecture = WindowsArchitecture.AMD64,
+    val defaultLanguage: String? = null,
 )
 
 @Serializable
@@ -94,6 +114,7 @@ data class WindowsUserExperienceOptions(
     val bypassSystemRequirements: Boolean = true,
     val bypassMicrosoftAccount: Boolean = true,
     val disableDataCollection: Boolean = true,
+    val disableBitLocker: Boolean = false,
     val localAccountUsername: String? = null,
     val regionalLocaleTag: String? = null,
 )

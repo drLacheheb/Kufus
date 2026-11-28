@@ -39,6 +39,7 @@ import io.github.drlacheheb.kufus.disk.format.core.sanitizeVolumeLabel
 import io.github.drlacheheb.kufus.disk.model.ImageFormat
 import io.github.drlacheheb.kufus.disk.model.ImageInfo
 import io.github.drlacheheb.kufus.disk.model.UsbDrive
+import io.github.drlacheheb.kufus.disk.model.WindowsVersionFamily
 import io.github.drlacheheb.kufus.disk.model.formatByteSize
 import io.github.drlacheheb.kufus.domain.update.formatReleaseNotesSummary
 import io.github.drlacheheb.kufus.domain.update.isArchiveOrPortableAsset
@@ -213,6 +214,22 @@ internal fun RufusImageInfoDialog(
                 DialogKeyValueRow(label = "Format", value = formatLabel)
                 DialogKeyValueRow(label = "Size", value = sizeText)
                 image.windowsMetadata?.let { meta ->
+                    val familyLabel =
+                        when (meta.versionFamily) {
+                            WindowsVersionFamily.WINDOWS_11 -> "Windows 11"
+                            WindowsVersionFamily.WINDOWS_10 -> "Windows 10"
+                            WindowsVersionFamily.UNKNOWN -> null
+                        }
+                    val osSummary =
+                        buildList {
+                            if (familyLabel != null) add(familyLabel)
+                            meta.buildNumber?.let { add("Build $it") }
+                            add(meta.architecture.unattendValue)
+                            meta.defaultLanguage?.let { add(it) }
+                        }.joinToString(" • ")
+                    if (osSummary.isNotBlank()) {
+                        DialogKeyValueRow(label = "System", value = osSummary)
+                    }
                     if (meta.volumeLabel.isNotBlank()) {
                         DialogKeyValueRow(label = "Label", value = meta.volumeLabel)
                     }

@@ -3,6 +3,7 @@ package io.github.drlacheheb.kufus.disk.windows
 import io.github.drlacheheb.kufus.disk.archive.ArchiveEntry
 import io.github.drlacheheb.kufus.disk.archive.IsoUdfReader
 import io.github.drlacheheb.kufus.disk.archive.OpenedIsoUdfArchive
+import io.github.drlacheheb.kufus.disk.archive.WimMetadataInspector
 import io.github.drlacheheb.kufus.disk.archive.WimPartSink
 import io.github.drlacheheb.kufus.disk.archive.WimSplitter
 import io.github.drlacheheb.kufus.disk.format.PartitionFormatterRegistry
@@ -169,9 +170,10 @@ object WindowsInstallerEngine {
         val totalPayload = fileEntries.sumOf { it.sizeBytes }
         val largestFile = fileEntries.maxOfOrNull { it.sizeBytes } ?: 0L
         val needsSplit = largestFile > FAT32_MAX_FILE_BYTES
+        val installEntryReader = IsoUdfReader.openEntryReader(isoReader, installEntry)
         if (request.filesystem == FilesystemType.FAT32 && needsSplit) {
             val isWim = installEntry.relativePath.uppercase().endsWith(".WIM")
-            val splittable = isWim && !WimSplitter.inspectSplitCapability(IsoUdfReader.openEntryReader(isoReader, installEntry)).isSolidOrUnsupported
+            val splittable = isWim && !WimSplitter.inspectSplitCapability(installEntryReader).isSolidOrUnsupported
             if (!splittable) {
                 throw FlashStepException(
                     code = "UNSUPPORTED_SOLID_WIM",
@@ -179,6 +181,8 @@ object WindowsInstallerEngine {
                 )
             }
         }
+        val wimDescriptor = WimMetadataInspector.inspect(installEntryReader)
+        val architecture = wimDescriptor.architecture ?: WimMetadataInspector.inferArchitectureFromArchiveEntries(archive.entries)
         return WindowsIsoMetadata(
             volumeLabel = archive.volumeLabel,
             installImagePath = installEntry.relativePath,
@@ -188,6 +192,10 @@ object WindowsInstallerEngine {
             isSplitRequiredForFat32 = needsSplit,
             isWimSplittable = true,
             hasExistingUnattendXml = fileEntries.any { it.relativePath.equals("autounattend.xml", ignoreCase = true) },
+            versionFamily = wimDescriptor.versionFamily,
+            buildNumber = wimDescriptor.buildNumber,
+            architecture = architecture,
+            defaultLanguage = wimDescriptor.defaultLanguage,
         )
     }
 
@@ -347,6 +355,21 @@ object WindowsInstallerEngine {
         return true
     }
 
+    private class PreparedUnattend(
+        val targetPath: String,
+        val bytes: ByteArray,
+    )
+
+    private fun prepareUnattendPayload(
+        request: WindowsFlashRequest,
+        meta: WindowsIsoMetadata,
+    ): PreparedUnattend? {
+        if (!UnattendXmlBuilder.shouldGenerate(request.userExperience)) return null
+        val target = UnattendXmlBuilder.resolveTargetLocation(request.userExperience)
+        val xmlBytes = UnattendXmlBuilder.buildXml(request.userExperience, meta.architecture).encodeToByteArray()
+        return PreparedUnattend(targetPath = target.relativePath, bytes = xmlBytes)
+    }
+
     @Suppress("LongParameterList")
     private fun extractWindowsPayloadToMountedVolume(
         request: WindowsFlashRequest,
@@ -358,9 +381,8 @@ object WindowsInstallerEngine {
         onEvent: (WorkerEvent) -> Unit,
         mountPartition: (Int, FilesystemType) -> MountedPartitionHandle,
     ) {
-        val generateXml = UnattendXmlBuilder.shouldGenerate(request.userExperience)
-        val xmlBytes = if (generateXml) UnattendXmlBuilder.buildXml(request.userExperience).encodeToByteArray() else null
-        val totalBytes = (meta.totalPayloadBytes + (xmlBytes?.size?.toLong() ?: 0L)).coerceAtLeast(1L)
+        val preparedUnattend = prepareUnattendPayload(request, meta)
+        val totalBytes = (meta.totalPayloadBytes + (preparedUnattend?.bytes?.size?.toLong() ?: 0L)).coerceAtLeast(1L)
 
         onEvent(WorkerEvent.Started(totalBytes = totalBytes))
         onEvent(WorkerEvent.Progress(FlashPhase.WRITING, 0L, totalBytes, 0L))
@@ -393,18 +415,12 @@ object WindowsInstallerEngine {
                 mounted = mounted,
                 ensuredDirs = ensuredDirs,
                 copyBuffer = copyBuffer,
-                skipExistingAutounattend = generateXml,
+                skipUnattendPath = preparedUnattend?.targetPath,
                 shouldCancel = shouldCancel,
                 reportBytes = reportBytes,
             )
-            if (xmlBytes != null) {
-                val out = mounted.openFileForWrite("autounattend.xml")
-                try {
-                    out.write(xmlBytes, xmlBytes.size)
-                    reportBytes(xmlBytes.size.toLong())
-                } finally {
-                    out.close()
-                }
+            if (preparedUnattend != null) {
+                writeUnattendFile(preparedUnattend.targetPath, preparedUnattend.bytes, mounted, ensuredDirs, reportBytes)
             }
             mounted.sync()
             mounted.unmountAndClose()
@@ -413,6 +429,26 @@ object WindowsInstallerEngine {
             onEvent(WorkerEvent.Progress(FlashPhase.WRITING, totalBytes, totalBytes, finalSpeed))
         } finally {
             runCatching { mounted.unmountAndClose() }
+        }
+    }
+
+    private fun writeUnattendFile(
+        targetPath: String,
+        xmlBytes: ByteArray,
+        mounted: MountedPartitionHandle,
+        ensuredDirs: MutableSet<String>,
+        reportBytes: (Long) -> Unit,
+    ) {
+        val parentDir = targetPath.substringBeforeLast('/', "")
+        if (parentDir.isNotEmpty() && ensuredDirs.add(parentDir)) {
+            mounted.ensureDirectory(parentDir)
+        }
+        val out = mounted.openFileForWrite(targetPath)
+        try {
+            out.write(xmlBytes, xmlBytes.size)
+            reportBytes(xmlBytes.size.toLong())
+        } finally {
+            out.close()
         }
     }
 
@@ -442,26 +478,27 @@ object WindowsInstallerEngine {
         mounted: MountedPartitionHandle,
         ensuredDirs: MutableSet<String>,
         copyBuffer: ByteArray,
-        skipExistingAutounattend: Boolean,
+        skipUnattendPath: String?,
         shouldCancel: () -> Boolean,
         reportBytes: (Long) -> Unit,
     ) {
         val splitWimOnFat32 = request.filesystem == FilesystemType.FAT32
         val noPromptBootOverride = resolveNoPromptBootx64Override(entries, isoReader)
+        val skipUnattendUpper = skipUnattendPath?.uppercase()
         entries
             .filterNot { it.isDirectory }
             .forEach { fileEntry ->
                 ensureNotCancelled(shouldCancel)
                 val safeRelPath = sanitizeSafeRelativePath(fileEntry.relativePath)
                 val upperPath = safeRelPath.uppercase()
-                val isAutounattend = upperPath == "AUTOUNATTEND.XML"
+                val isSkippedUnattend = skipUnattendUpper != null && upperPath == skipUnattendUpper
                 val isOversizedWim =
                     splitWimOnFat32 &&
                         (upperPath == "SOURCES/INSTALL.WIM" || upperPath.endsWith("/SOURCES/INSTALL.WIM")) &&
                         fileEntry.sizeBytes > FAT32_MAX_FILE_BYTES
 
                 when {
-                    isAutounattend && skipExistingAutounattend -> Unit
+                    isSkippedUnattend -> Unit
                     isOversizedWim -> {
                         val parentDir = safeRelPath.substringBeforeLast('/', "")
                         if (parentDir.isNotEmpty() && ensuredDirs.add(parentDir)) mounted.ensureDirectory(parentDir)

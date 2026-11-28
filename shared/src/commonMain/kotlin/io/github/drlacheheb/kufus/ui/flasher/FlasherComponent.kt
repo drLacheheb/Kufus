@@ -17,6 +17,7 @@ import io.github.drlacheheb.kufus.disk.model.ImageInfo
 import io.github.drlacheheb.kufus.disk.model.PartitionScheme
 import io.github.drlacheheb.kufus.disk.model.UsbDrive
 import io.github.drlacheheb.kufus.disk.model.WindowsUserExperienceOptions
+import io.github.drlacheheb.kufus.disk.model.WindowsVersionFamily
 import io.github.drlacheheb.kufus.domain.update.AppRelease
 import io.github.drlacheheb.kufus.domain.update.ReleaseAsset
 
@@ -53,6 +54,7 @@ sealed interface FlashOperationState {
         val ejectAfterWrite: Boolean = true,
         val defaultUsername: String? = null,
         val defaultLocaleTag: String? = null,
+        val versionFamily: WindowsVersionFamily = WindowsVersionFamily.UNKNOWN,
     ) : FlashOperationState
 
     @Immutable

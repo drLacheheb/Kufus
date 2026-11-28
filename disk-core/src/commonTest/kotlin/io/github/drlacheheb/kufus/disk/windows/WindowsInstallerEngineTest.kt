@@ -14,6 +14,7 @@ import io.github.drlacheheb.kufus.disk.partition.PartitionTableBuilder
 import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldNotContain
 import kotlin.test.Test
 import kotlin.test.assertFailsWith
 
@@ -175,6 +176,54 @@ class WindowsInstallerEngineTest {
         written.getValue("efi/boot/bootx64.efi") shouldBe silentLoader
     }
 
+    @Test
+    fun writesOemPantherUnattendWhenRequirementsNotBypassedAndUsesDetectedArchitecture() {
+        val isoBytes =
+            buildSimpleIsoWithSources(
+                volumeLabel = "WIN10_ARM64",
+                efiPayload = byteArrayOf(0x4D, 0x5A, 0x01, 0x02),
+                wimPayload = "MSWIM\u0000\u0000\u0000win-esd-content".encodeToByteArray(),
+                efiFileName = "bootaa64.efi;1",
+            )
+        val target = MemoryBlockTarget(capacityBytes = 48L * 1024L * 1024L, sectorSizeBytes = 512)
+        val createdDirs = mutableSetOf<String>()
+        val written = mutableMapOf<String, ByteArray>()
+
+        WindowsInstallerEngine.execute(
+            request =
+                WindowsFlashRequest(
+                    imagePath = "/tmp/win10-arm64.iso",
+                    deviceId = "/dev/sdb",
+                    partitionScheme = PartitionScheme.GPT,
+                    filesystem = FilesystemType.FAT32,
+                    volumeLabel = "WIN10_ARM64",
+                    userExperience =
+                        WindowsUserExperienceOptions(
+                            bypassSystemRequirements = false,
+                            bypassMicrosoftAccount = true,
+                            disableDataCollection = true,
+                            disableBitLocker = true,
+                            localAccountUsername = "UserTwo",
+                        ),
+                ),
+            isoReader = ByteArrayReader(isoBytes),
+            target = target,
+            uefiNtfsBytes = null,
+            clockMs = { 50L },
+            onEvent = {},
+            mountPartition = { _, _ -> FakeMountedPartition(createdDirs, written) {} },
+        )
+
+        written.containsKey("autounattend.xml") shouldBe false
+        createdDirs shouldContain "sources/\$OEM\$/\$\$/Panther"
+        val xml = written.getValue("sources/\$OEM\$/\$\$/Panther/unattend.xml").decodeToString()
+        xml shouldContain "processorArchitecture=\"arm64\""
+        xml shouldNotContain "<settings pass=\"windowsPE\">"
+        xml shouldContain "BypassNRO"
+        xml shouldContain "<PreventDeviceEncryption>true</PreventDeviceEncryption>"
+        xml shouldContain "net accounts /maxpwage:unlimited"
+    }
+
     private fun buildIsoWithCdbootPair(
         bootx64: ByteArray,
         cdboot: ByteArray,
@@ -215,6 +264,7 @@ class WindowsInstallerEngineTest {
         volumeLabel: String,
         efiPayload: ByteArray,
         wimPayload: ByteArray,
+        efiFileName: String = "bootx64.efi;1",
     ): ByteArray {
         val sec = 2048
         val img = ByteArray(40 * sec)
@@ -233,7 +283,7 @@ class WindowsInstallerEngineTest {
         // efi @21: boot(@23)
         writeIsoRec(img, 21 * sec, "boot", 23, sec, true)
         // efi/boot @23: bootx64.efi(@24)
-        writeIsoRec(img, 23 * sec, "bootx64.efi;1", 24, efiPayload.size, false)
+        writeIsoRec(img, 23 * sec, efiFileName, 24, efiPayload.size, false)
         efiPayload.copyInto(img, 24 * sec)
 
         // sources @22: install.esd(@25)

@@ -8,6 +8,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import io.github.drlacheheb.kufus.disk.model.WindowsUserExperienceOptions
+import io.github.drlacheheb.kufus.disk.model.WindowsVersionFamily
 import io.github.drlacheheb.kufus.disk.windows.UnattendXmlBuilder
 import io.github.drlacheheb.kufus.ui.components.KufusActionButton
 import io.github.drlacheheb.kufus.ui.components.KufusCheckboxIndent
@@ -36,11 +37,13 @@ internal fun WindowsUserExperienceDialog(
         },
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            KufusCheckboxRow(
-                label = "Remove requirement for 4GB+ RAM, Secure Boot and TPM 2.0",
-                checked = options.bypassSystemRequirements,
-                onCheckedChange = { onUpdateOptions(options.copy(bypassSystemRequirements = it)) },
-            )
+            if (state.versionFamily != WindowsVersionFamily.WINDOWS_10) {
+                KufusCheckboxRow(
+                    label = "Remove requirement for 4GB+ RAM, Secure Boot and TPM 2.0",
+                    checked = options.bypassSystemRequirements,
+                    onCheckedChange = { onUpdateOptions(options.copy(bypassSystemRequirements = it)) },
+                )
+            }
             KufusCheckboxRow(
                 label = "Remove requirement for an online Microsoft account",
                 checked = options.bypassMicrosoftAccount,
@@ -50,6 +53,11 @@ internal fun WindowsUserExperienceDialog(
                 label = "Disable data collection (Skip privacy questions)",
                 checked = options.disableDataCollection,
                 onCheckedChange = { onUpdateOptions(options.copy(disableDataCollection = it)) },
+            )
+            KufusCheckboxRow(
+                label = "Disable BitLocker automatic device encryption",
+                checked = options.disableBitLocker,
+                onCheckedChange = { onUpdateOptions(options.copy(disableBitLocker = it)) },
             )
             WindowsLocalAccountSection(
                 options = options,

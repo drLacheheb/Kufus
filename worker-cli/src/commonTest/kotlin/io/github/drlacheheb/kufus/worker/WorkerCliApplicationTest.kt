@@ -405,6 +405,7 @@ class WorkerCliApplicationTest {
                     "--bypass-requirements",
                     "--bypass-msa",
                     "--disable-telemetry",
+                    "--disable-bitlocker",
                     "--local-user",
                     "admin",
                     "--locale",
@@ -422,6 +423,7 @@ class WorkerCliApplicationTest {
         assertEquals(true, req.userExperience.bypassSystemRequirements)
         assertEquals(true, req.userExperience.bypassMicrosoftAccount)
         assertEquals(true, req.userExperience.disableDataCollection)
+        assertEquals(true, req.userExperience.disableBitLocker)
         assertEquals("admin", req.userExperience.localAccountUsername)
         assertEquals("en-US", req.userExperience.regionalLocaleTag)
     }

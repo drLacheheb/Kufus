@@ -20,6 +20,7 @@ import io.github.drlacheheb.kufus.disk.model.PartitionScheme
 import io.github.drlacheheb.kufus.disk.model.UsbDrive
 import io.github.drlacheheb.kufus.disk.model.WindowsFlashRequest
 import io.github.drlacheheb.kufus.disk.model.WindowsUserExperienceOptions
+import io.github.drlacheheb.kufus.disk.model.WindowsVersionFamily
 import io.github.drlacheheb.kufus.disk.model.WorkerEvent
 import io.github.drlacheheb.kufus.domain.repository.AppPreferencesRepository
 import io.github.drlacheheb.kufus.domain.repository.DiskRepository
@@ -255,11 +256,16 @@ class DefaultFlasherComponent(
         if (!current.canFlash) return
         val nextConfirmState: FlashOperationState =
             if (current.isWindowsIsoSelected) {
+                val versionFamily = current.inspectedImage?.windowsMetadata?.versionFamily ?: WindowsVersionFamily.UNKNOWN
                 FlashOperationState.ConfirmingWindows(
-                    options = WindowsUserExperienceOptions(),
+                    options =
+                        WindowsUserExperienceOptions(
+                            bypassSystemRequirements = versionFamily != WindowsVersionFamily.WINDOWS_10,
+                        ),
                     ejectAfterWrite = true,
                     defaultUsername = hostUserEnvironment.defaultUsername,
                     defaultLocaleTag = hostUserEnvironment.defaultLocaleTag,
+                    versionFamily = versionFamily,
                 )
             } else {
                 FlashOperationState.Confirming(verifyAfterWrite = true, ejectAfterWrite = true)

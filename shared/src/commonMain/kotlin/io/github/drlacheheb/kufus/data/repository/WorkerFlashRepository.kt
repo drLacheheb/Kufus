@@ -117,6 +117,7 @@ private fun MutableList<String>.appendWindowsUserExperienceArgs(request: Windows
     if (ux.bypassSystemRequirements) add("--bypass-requirements")
     if (ux.bypassMicrosoftAccount) add("--bypass-msa")
     if (ux.disableDataCollection) add("--disable-telemetry")
+    if (ux.disableBitLocker) add("--disable-bitlocker")
     ux.localAccountUsername?.takeIf { it.isNotBlank() }?.let { user ->
         add("--local-user")
         add(user)
