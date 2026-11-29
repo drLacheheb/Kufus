@@ -412,6 +412,16 @@ afterEvaluate {
                 }
             }
         } else if (targetFormat == TargetFormat.Msi) {
+            val distributableName =
+                if (name.contains("Release")) {
+                    "createReleaseDistributable"
+                } else {
+                    "createDistributable"
+                }
+            val distributableTask = tasks.named<AbstractJPackageTask>(distributableName)
+            dependsOn(distributableTask)
+            appImage.set(distributableTask.flatMap { task -> task.destinationDir.dir(task.packageName) })
+
             val taskName = name
             doLast {
                 val argsFile = composeTmpDir.resolve("$taskName.args.txt")
@@ -484,10 +494,11 @@ afterEvaluate {
                     ProcessBuilder(
                         jpackageExe.absolutePath,
                         "@${patchedArgsFile.absolutePath}",
-                    ).inheritIO().start()
+                    ).redirectErrorStream(true).start()
+                val toolOutput = process.inputStream.bufferedReader().readText()
                 val exitCode = process.waitFor()
                 if (exitCode != 0) {
-                    error("Custom jpackage MSI execution failed with exit code $exitCode for $taskName")
+                    error("Custom jpackage MSI execution failed with exit code $exitCode for $taskName:\n$toolOutput")
                 }
             }
         }
