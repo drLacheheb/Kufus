@@ -4,20 +4,31 @@ import io.github.drlacheheb.kufus.disk.io.BlockFlashTarget
 import io.github.drlacheheb.kufus.disk.io.FlashStepException
 import kotlinx.cinterop.COpaquePointer
 import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.LongVar
 import kotlinx.cinterop.StableRef
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.alloc
 import kotlinx.cinterop.asStableRef
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.ptr
+import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.staticCFunction
 import kotlinx.cinterop.toKString
 import kotlinx.cinterop.usePinned
+import kotlinx.cinterop.value
+import platform.CoreFoundation.CFDictionaryGetValue
+import platform.CoreFoundation.CFDictionaryRef
+import platform.CoreFoundation.CFGetTypeID
+import platform.CoreFoundation.CFNumberGetTypeID
+import platform.CoreFoundation.CFNumberGetValue
 import platform.CoreFoundation.CFRelease
 import platform.CoreFoundation.CFRunLoopGetCurrent
 import platform.CoreFoundation.CFRunLoopRunInMode
+import platform.CoreFoundation.CFTypeRef
 import platform.CoreFoundation.kCFAllocatorDefault
+import platform.CoreFoundation.kCFNumberSInt64Type
 import platform.CoreFoundation.kCFRunLoopDefaultMode
+import platform.DiskArbitration.DADiskCopyDescription
 import platform.DiskArbitration.DADiskCreateFromBSDName
 import platform.DiskArbitration.DADiskEject
 import platform.DiskArbitration.DADiskRef
@@ -28,6 +39,7 @@ import platform.DiskArbitration.DADissenterRef
 import platform.DiskArbitration.DASessionCreate
 import platform.DiskArbitration.DASessionScheduleWithRunLoop
 import platform.DiskArbitration.DASessionUnscheduleFromRunLoop
+import platform.DiskArbitration.kDADiskDescriptionMediaBlockSizeKey
 import platform.DiskArbitration.kDADiskEjectOptionDefault
 import platform.DiskArbitration.kDADiskUnmountOptionWhole
 import platform.posix.EACCES
@@ -48,7 +60,8 @@ import platform.posix.read
 import platform.posix.stat
 import platform.posix.strerror
 
-private const val MACOS_RAW_SECTOR_BYTES = 4096
+private const val DEFAULT_MACOS_SECTOR_BYTES = 512
+private const val MAX_MACOS_SECTOR_BYTES = 4096
 private const val UNMOUNT_SLICE_SECONDS = 0.25
 private const val MAX_UNMOUNT_SLICES = 60
 
@@ -88,11 +101,12 @@ actual fun openPlatformFlashTarget(
         return Result.failure(FlashStepException("INVALID_DEVICE", "Target capacity must be positive"))
     }
     val bsdName = devicePath.removePrefix("/dev/").removePrefix("r")
+    val detectedSectorBytes = queryMacosMediaBlockSize(bsdName)
     return Result.success(
         MacosBlockFlashTarget(
             bsdName = bsdName,
             rawDevicePath = "/dev/r$bsdName",
-            sectorSizeBytes = MACOS_RAW_SECTOR_BYTES,
+            sectorSizeBytes = detectedSectorBytes,
             capacityBytes = expectedCapacityBytes,
         ),
     )
@@ -316,6 +330,49 @@ private fun awaitDiskArbitrationResult(
     }
     state.errorMessage?.let { reason ->
         throw FlashStepException(errorCode, "Unable to $actionVerb '/dev/$bsdName': $reason")
+    }
+}
+
+@OptIn(ExperimentalForeignApi::class)
+private fun queryMacosMediaBlockSize(bsdName: String): Int {
+    val session = DASessionCreate(kCFAllocatorDefault) ?: return DEFAULT_MACOS_SECTOR_BYTES
+    try {
+        val disk = DADiskCreateFromBSDName(kCFAllocatorDefault, session, bsdName) ?: return DEFAULT_MACOS_SECTOR_BYTES
+        try {
+            val description = DADiskCopyDescription(disk) ?: return DEFAULT_MACOS_SECTOR_BYTES
+            try {
+                return readValidBlockSize(description)
+            } finally {
+                CFRelease(description)
+            }
+        } finally {
+            CFRelease(disk)
+        }
+    } finally {
+        CFRelease(session)
+    }
+}
+
+@OptIn(ExperimentalForeignApi::class)
+private fun readValidBlockSize(description: CFDictionaryRef): Int {
+    val rawValue: CFTypeRef =
+        CFDictionaryGetValue(description, kDADiskDescriptionMediaBlockSizeKey)
+            ?: return DEFAULT_MACOS_SECTOR_BYTES
+    if (CFGetTypeID(rawValue) != CFNumberGetTypeID()) return DEFAULT_MACOS_SECTOR_BYTES
+    val blockBytes =
+        memScoped {
+            val sizeVar = alloc<LongVar>()
+            if (CFNumberGetValue(rawValue.reinterpret(), kCFNumberSInt64Type, sizeVar.ptr)) {
+                sizeVar.value.toInt()
+            } else {
+                DEFAULT_MACOS_SECTOR_BYTES
+            }
+        }
+    val isPowerOfTwo = blockBytes > 0 && (blockBytes and (blockBytes - 1)) == 0
+    return if (isPowerOfTwo && blockBytes in DEFAULT_MACOS_SECTOR_BYTES..MAX_MACOS_SECTOR_BYTES) {
+        blockBytes
+    } else {
+        DEFAULT_MACOS_SECTOR_BYTES
     }
 }
 

@@ -67,10 +67,10 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlin.test.fail
 
-private const val MACOS_RAW_SECTOR_4K = 4096
+private const val MACOS_VERIFY_SECTOR_512 = 512
 private const val MACOS_FLASH_TEST_IMAGE_BYTES = 5 * 1024 * 1024
 private const val MIN_TEST_DISK_BYTES = 16L * 1024L * 1024L
-private const val MAX_TEST_DISK_BYTES = 256L * 1024L * 1024L
+private const val MAX_TEST_DISK_BYTES = 512L * 1024L * 1024L
 private const val MAX_IOREG_ANCESTOR_DEPTH = 16
 private const val MACOS_DIR_MODE = 0x1ED
 
@@ -182,10 +182,11 @@ class MacosDiskImageIntegrationTest {
             )
         assertTrue(completed.verified, "Expected FlashEngine SHA-256 verification to pass on $devicePath")
 
-        val diskSector = readRawMacosFirst4kBlock("/dev/r$bsdName")
+        val verifyBlockBytes = maxOf(MACOS_VERIFY_SECTOR_512, target.sectorSizeBytes)
+        val diskSector = readRawMacosFirstBlock("/dev/r$bsdName", verifyBlockBytes)
         assertTrue(
-            diskSector.contentEquals(expectedBytes.copyOfRange(0, MACOS_RAW_SECTOR_4K)),
-            "First 4 KiB block on /dev/r$bsdName did not match flashed image bytes",
+            diskSector.contentEquals(expectedBytes.copyOfRange(0, verifyBlockBytes)),
+            "First $verifyBlockBytes-byte block on /dev/r$bsdName did not match flashed image bytes",
         )
     }
 
@@ -230,6 +231,7 @@ class MacosDiskImageIntegrationTest {
 
         val verifyMountDir = "$tempDir/verify-mnt"
         mkdir(verifyMountDir, MACOS_DIR_MODE.toUShort())
+        runCatching { unmountWholeMacosDisk(bsdName) }
         val sliceDev = "/dev/${bsdName}s1"
         val mountRes = runMacosCommandNoShell(listOf("/sbin/mount_msdos", sliceDev, verifyMountDir))
         assertEquals(0, mountRes.exitCode, "Failed remounting $sliceDev: ${mountRes.output}")
@@ -358,11 +360,14 @@ private fun readCfDictLong(
 }
 
 @OptIn(ExperimentalForeignApi::class)
-private fun readRawMacosFirst4kBlock(rawPath: String): ByteArray {
+private fun readRawMacosFirstBlock(
+    rawPath: String,
+    blockBytes: Int,
+): ByteArray {
     val fd = open(rawPath, O_RDONLY)
     assertTrue(fd >= 0, "Unable to open '$rawPath' for verification readback (errno=$errno)")
     try {
-        val out = ByteArray(MACOS_RAW_SECTOR_4K)
+        val out = ByteArray(blockBytes)
         var readTotal = 0
         var done = false
         out.usePinned { pinned ->
@@ -374,7 +379,7 @@ private fun readRawMacosFirst4kBlock(rawPath: String): ByteArray {
                 }
             }
         }
-        assertEquals(MACOS_RAW_SECTOR_4K, readTotal, "Incomplete verification readback from '$rawPath'")
+        assertEquals(blockBytes, readTotal, "Incomplete verification readback from '$rawPath'")
         return out
     } finally {
         close(fd)

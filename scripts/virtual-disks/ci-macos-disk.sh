@@ -10,7 +10,7 @@ case "$ACTION" in
         if [[ -f "$IMG_PATH" ]]; then
             rm -f "$IMG_PATH"
         fi
-        dd if=/dev/zero of="$IMG_PATH" bs=1048576 count=0 seek=96 2>/dev/null
+        dd if=/dev/zero of="$IMG_PATH" bs=1048576 count=0 seek=128 2>/dev/null
         ATTACH_OUT="$(hdiutil attach -imagekey diskimage-class=CRawDiskImage -nomount "$IMG_PATH")"
         DISK_DEV="$(printf '%s\n' "$ATTACH_OUT" | awk 'NR==1 {print $1}')"
         if [[ ! "$DISK_DEV" =~ ^/dev/disk[0-9]+$ ]] || [[ "$DISK_DEV" == "/dev/disk0" ]] || [[ "$DISK_DEV" == "/dev/disk1" ]]; then
@@ -18,7 +18,7 @@ case "$ACTION" in
             exit 1
         fi
 
-        diskutil partitionDisk "$DISK_DEV" GPT FAT32 KUFUSCI 48M FAT32 KUFUSHID R
+        diskutil partitionDisk "$DISK_DEV" GPT FAT32 KUFUSCI 64M FAT32 KUFUSHID R
         diskutil unmount "${DISK_DEV}s2" || true
         diskutil info "$DISK_DEV"
         diskutil list "$DISK_DEV"
