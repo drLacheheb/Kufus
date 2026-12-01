@@ -79,3 +79,34 @@ jobs:
 
       - name: Build Native Worker
         run: ./gradlew ${{ matrix.workerTask }} --no-daemon
+
+      - name: Prepare Virtual Test Disk (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: pwsh -File scripts/virtual-disks/ci-windows-vhd.ps1 -Action setup
+
+      - name: Run Windows Native & VHDX Storage Tests
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./gradlew :disk-core:mingwX64Test --rerun :worker-cli:mingwX64Test --rerun --no-daemon
+
+      - name: Cleanup Virtual Test Disk (Windows)
+        if: always() && runner.os == 'Windows'
+        shell: pwsh
+        run: pwsh -File scripts/virtual-disks/ci-windows-vhd.ps1 -Action cleanup
+
+      - name: Run macOS Native Unit & CLI Tests
+        if: runner.os == 'macOS'
+        run: ./gradlew :disk-core:macosArm64Test --rerun :worker-cli:macosArm64Test --rerun --no-daemon
+
+      - name: Prepare Virtual Test Disk (macOS)
+        if: runner.os == 'macOS'
+        run: bash scripts/virtual-disks/ci-macos-disk.sh setup
+
+      - name: Run Elevated macOS Virtual Disk Storage Tests
+        if: runner.os == 'macOS'
+        run: sudo env KUFUS_TEST_MACOS_DISK="$KUFUS_TEST_MACOS_DISK" KUFUS_REQUIRE_MACOS_DISK_TESTS="$KUFUS_REQUIRE_MACOS_DISK_TESTS" ./disk-core/build/bin/macosArm64/debugTest/test.kexe --ktest_gradle_filter="*MacosDiskImageIntegrationTest*"
+
+      - name: Cleanup Virtual Test Disk (macOS)
+        if: always() && runner.os == 'macOS'
+        run: bash scripts/virtual-disks/ci-macos-disk.sh cleanup

@@ -266,6 +266,19 @@ jobs:
           & light.exe -? | Select-Object -First 2
           choco install innosetup -y --no-progress
 
+      - name: Prepare Virtual Test Disk (Windows)
+        shell: pwsh
+        run: pwsh -File scripts/virtual-disks/ci-windows-vhd.ps1 -Action setup
+
+      - name: Run Windows Native & VHDX Storage Tests
+        shell: pwsh
+        run: ./gradlew :disk-core:mingwX64Test --rerun :worker-cli:mingwX64Test --rerun --no-daemon
+
+      - name: Cleanup Virtual Test Disk (Windows)
+        if: always()
+        shell: pwsh
+        run: pwsh -File scripts/virtual-disks/ci-windows-vhd.ps1 -Action cleanup
+
       - name: Package MSI and Inno Setup Windows Installer
         shell: pwsh
         run: ./gradlew :desktopApp:packageReleaseMsi :desktopApp:packageInnoSetup "-Pkufus.packageVersion=${{ needs.prepare.outputs.package_version }}" "-Pkufus.releaseVersion=${{ needs.prepare.outputs.release_version }}" --no-daemon
@@ -318,6 +331,19 @@ jobs:
 
       - name: Make Gradle Wrapper Executable
         run: chmod +x ./gradlew
+
+      - name: Run macOS Native Unit & CLI Tests
+        run: ./gradlew :disk-core:macosArm64Test --rerun :worker-cli:macosArm64Test --rerun --no-daemon
+
+      - name: Prepare Virtual Test Disk (macOS)
+        run: bash scripts/virtual-disks/ci-macos-disk.sh setup
+
+      - name: Run Elevated macOS Virtual Disk Storage Tests
+        run: sudo env KUFUS_TEST_MACOS_DISK="$KUFUS_TEST_MACOS_DISK" KUFUS_REQUIRE_MACOS_DISK_TESTS="$KUFUS_REQUIRE_MACOS_DISK_TESTS" ./disk-core/build/bin/macosArm64/debugTest/test.kexe --ktest_gradle_filter="*MacosDiskImageIntegrationTest*"
+
+      - name: Cleanup Virtual Test Disk (macOS)
+        if: always()
+        run: bash scripts/virtual-disks/ci-macos-disk.sh cleanup
 
       - name: Package .dmg and Distributable
         run: ./gradlew :desktopApp:packageReleaseDmg :desktopApp:createReleaseDistributable -Pkufus.packageVersion=${{ needs.prepare.outputs.package_version }} -Pkufus.releaseVersion=${{ needs.prepare.outputs.release_version }} --no-daemon
