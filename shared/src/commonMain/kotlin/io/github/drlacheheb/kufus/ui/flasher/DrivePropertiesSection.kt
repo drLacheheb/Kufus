@@ -286,7 +286,10 @@ private fun buildWindowsInlineNotice(
     return notice to false
 }
 
-private fun formatDriveDropdownLabel(drive: UsbDrive): String = "${drive.model} (${drive.id}) [${formatByteSize(drive.sizeBytes)}]"
+internal fun formatDriveDropdownLabel(drive: UsbDrive): String {
+    val label = drive.model.ifBlank { drive.name.ifBlank { "USB Drive" } }
+    return "$label [${formatByteSize(drive.sizeBytes)}]"
+}
 
 private fun formatBootSelectionLabel(uiState: FlasherUiState): String =
     when (uiState.bootSelectionMode) {
