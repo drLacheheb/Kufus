@@ -23,17 +23,15 @@ import platform.windows.DISK_GEOMETRY
 import platform.windows.DWORDVar
 import platform.windows.DeviceIoControl
 import platform.windows.ERROR_ACCESS_DENIED
+import platform.windows.ERROR_INVALID_PARAMETER
+import platform.windows.ERROR_WRITE_PROTECT
 import platform.windows.FILE_ATTRIBUTE_NORMAL
 import platform.windows.FILE_BEGIN
-import platform.windows.FILE_FLAG_NO_BUFFERING
 import platform.windows.FILE_FLAG_SEQUENTIAL_SCAN
-import platform.windows.FILE_FLAG_WRITE_THROUGH
 import platform.windows.FILE_SHARE_DELETE
 import platform.windows.FILE_SHARE_READ
 import platform.windows.FILE_SHARE_WRITE
 import platform.windows.FILE_TYPE_DISK
-import platform.windows.FSCTL_DISMOUNT_VOLUME
-import platform.windows.FSCTL_LOCK_VOLUME
 import platform.windows.FlushFileBuffers
 import platform.windows.GENERIC_READ
 import platform.windows.GENERIC_WRITE
@@ -43,7 +41,6 @@ import platform.windows.HANDLE
 import platform.windows.INVALID_HANDLE_VALUE
 import platform.windows.IOCTL_DISK_EJECT_MEDIA
 import platform.windows.IOCTL_DISK_GET_DRIVE_GEOMETRY
-import platform.windows.IOCTL_DISK_UPDATE_PROPERTIES
 import platform.windows.IOCTL_STORAGE_EJECT_MEDIA
 import platform.windows.IOCTL_STORAGE_MEDIA_REMOVAL
 import platform.windows.LARGE_INTEGER
@@ -55,14 +52,11 @@ import platform.windows.PAGE_READWRITE
 import platform.windows.PREVENT_MEDIA_REMOVAL
 import platform.windows.ReadFile
 import platform.windows.SetFilePointerEx
-import platform.windows.Sleep
 import platform.windows.VirtualAlloc
 import platform.windows.VirtualFree
 import platform.windows.WriteFile
 
 private const val DEFAULT_WIN_SECTOR_BYTES = 512
-private const val LOCK_RETRY_ATTEMPTS = 5
-private const val LOCK_RETRY_DELAY_MS = 200u
 private const val PHYSICAL_DRIVE_PREFIX = "\\\\.\\PhysicalDrive"
 
 @OptIn(ExperimentalForeignApi::class)
@@ -113,10 +107,7 @@ actual fun ejectPlatformDevice(devicePath: String): Result<Unit> =
         val diskIndex =
             parsePhysicalDriveIndex(devicePath)
                 ?: throw FlashStepException("INVALID_DEVICE", "Windows target must be PhysicalDriveN: '$devicePath'")
-        val volumeHandles =
-            mapVolumeLettersToDiskNumbers()[diskIndex]
-                .orEmpty()
-                .map(::lockAndDismountVolume)
+        val volumeHandles = lockVolumesForEject(diskIndex).toMutableList()
         try {
             val driveHandle = openWin32PhysicalDrive(devicePath, flags = 0u)
             try {
@@ -133,7 +124,7 @@ actual fun ejectPlatformDevice(devicePath: String): Result<Unit> =
                 CloseHandle(driveHandle)
             }
         } finally {
-            volumeHandles.forEach { volume -> CloseHandle(volume) }
+            releaseLockedVolumeHandles(volumeHandles)
         }
     }
 
@@ -197,25 +188,34 @@ private class Win32BlockFlashTarget(
 
     private val lockedVolumeHandles = mutableListOf<HANDLE>()
     private var driveHandle: HANDLE? = null
+    private var maxTransferBytes: Int = DEFAULT_WIN_TRANSFER_CHUNK_BYTES
+    private var useBufferedIo: Boolean = false
+    private var deleteLayoutError: UInt? = null
     private var alignedBuffer: COpaquePointer? = null
     private var alignedBufferSize: Int = 0
 
     override fun unmountAndLock() {
-        val volumeLetters = mapVolumeLettersToDiskNumbers()[diskIndex].orEmpty()
-        volumeLetters.forEach { letter ->
-            lockedVolumeHandles += lockAndDismountVolume(letter)
-        }
-        val handle = openWin32PhysicalDriveForWrite(devicePath)
-        driveHandle = handle
-        querySectorSize(handle)?.let { queried ->
-            if (queried >= DEFAULT_WIN_SECTOR_BYTES) {
-                sectorSizeBytes = queried
+        val preparation = prepareAndLockVolumesForRawAccess(devicePath, diskIndex)
+        lockedVolumeHandles += preparation.lockedVolumeHandles
+        deleteLayoutError = preparation.deleteLayoutError
+        try {
+            val opened = openWin32PhysicalDriveForWriteWithFallback(devicePath)
+            driveHandle = opened.handle
+            useBufferedIo = opened.bufferedIo
+            querySectorSize(opened.handle)?.let { queried ->
+                if (queried >= DEFAULT_WIN_SECTOR_BYTES) {
+                    sectorSizeBytes = queried
+                }
             }
-        }
-        queryDiskLength(handle)?.let { queriedLength ->
-            if (queriedLength > 0L) {
-                capacityBytes = queriedLength
+            queryDiskLength(opened.handle)?.let { queriedLength ->
+                if (queriedLength > 0L) {
+                    capacityBytes = queriedLength
+                }
             }
+            maxTransferBytes = queryAdapterMaxTransferBytes(opened.handle, sectorSizeBytes)
+        } catch (error: Throwable) {
+            close()
+            throw error
         }
     }
 
@@ -224,34 +224,98 @@ private class Win32BlockFlashTarget(
         buffer: ByteArray,
         length: Int,
     ) {
-        val handle = ensureDriveHandle()
+        ensureDriveHandle()
         val transferPtr = ensureAlignedBuffer(length)
         buffer.usePinned { pinned ->
             memcpy(transferPtr, pinned.addressOf(0), length.toULong())
         }
-        seekWin32Handle(handle, offset)
+        writeAlignedBuffer(transferPtr, offset, length)
+    }
+
+    private fun writeAlignedBuffer(
+        transferPtr: COpaquePointer,
+        offset: Long,
+        length: Int,
+    ) {
+        var activeHandle = ensureDriveHandle()
+        seekWin32Handle(activeHandle, offset)
         var totalWritten = 0
         memScoped {
             val writtenVar = alloc<DWORDVar>()
             while (totalWritten < length) {
                 val slicePtr = interpretOffsetPointer(transferPtr, totalWritten)
+                val chunkBytes = minOf(length - totalWritten, maxTransferBytes)
                 val ok =
                     WriteFile(
-                        hFile = handle,
+                        hFile = activeHandle,
                         lpBuffer = slicePtr,
-                        nNumberOfBytesToWrite = (length - totalWritten).toUInt(),
+                        nNumberOfBytesToWrite = chunkBytes.toUInt(),
                         lpNumberOfBytesWritten = writtenVar.ptr,
                         lpOverlapped = null,
                     )
-                if (ok == 0 || writtenVar.value == 0u) {
-                    throw FlashStepException(
-                        "WRITE_FAILED",
-                        "Write failed on '$devicePath' at offset ${offset + totalWritten} (error ${GetLastError()})",
-                    )
+                if (ok != 0 && writtenVar.value > 0u) {
+                    totalWritten += writtenVar.value.toInt()
+                } else {
+                    val err = GetLastError()
+                    if (canRetryOffsetZeroBuffered(offset, totalWritten, err)) {
+                        activeHandle = reopenBufferedHandleOrThrow(activeHandle, offset + totalWritten, err)
+                        seekWin32Handle(activeHandle, 0L)
+                        totalWritten = 0
+                    } else {
+                        throwWriteFailure(offset + totalWritten, err)
+                    }
                 }
-                totalWritten += writtenVar.value.toInt()
             }
         }
+    }
+
+    private fun canRetryOffsetZeroBuffered(
+        offset: Long,
+        totalWritten: Int,
+        err: UInt,
+    ): Boolean =
+        offset == 0L &&
+            totalWritten == 0 &&
+            !useBufferedIo &&
+            (err == ERROR_ACCESS_DENIED.toUInt() || err == ERROR_INVALID_PARAMETER.toUInt())
+
+    private fun reopenBufferedHandleOrThrow(
+        currentHandle: HANDLE,
+        failedOffset: Long,
+        originalError: UInt,
+    ): HANDLE {
+        CloseHandle(currentHandle)
+        driveHandle = null
+        val reopened = openWin32PhysicalDriveBufferedForWrite(devicePath)
+        if (reopened == null) {
+            throwWriteFailure(failedOffset, originalError)
+        }
+        driveHandle = reopened.handle
+        useBufferedIo = true
+        return reopened.handle
+    }
+
+    private fun throwWriteFailure(
+        failedOffset: Long,
+        err: UInt,
+    ): Nothing {
+        val (code, message) =
+            when (err) {
+                ERROR_WRITE_PROTECT.toUInt() ->
+                    "WRITE_PROTECTED" to
+                        "Write failed on '$devicePath' at offset $failedOffset: media is write-protected (error $err)."
+                ERROR_ACCESS_DENIED.toUInt() -> {
+                    val layoutNote = deleteLayoutError?.let { code -> " Layout cleanup also reported error $code." }.orEmpty()
+                    "WRITE_FAILED" to
+                        "Write failed on '$devicePath' at offset $failedOffset (error $err).$layoutNote " +
+                        "Close any File Explorer, terminal, or disk utility windows using this drive; " +
+                        "if running as Administrator still fails at offset 0, check Windows Security " +
+                        "(Controlled Folder Access) or antivirus software blocking raw USB writes."
+                }
+                else ->
+                    "WRITE_FAILED" to "Write failed on '$devicePath' at offset $failedOffset (error $err)"
+            }
+        throw FlashStepException(code, message)
     }
 
     override fun syncAndFlush() {
@@ -274,11 +338,12 @@ private class Win32BlockFlashTarget(
             val readVar = alloc<DWORDVar>()
             while (totalRead < length) {
                 val slicePtr = interpretOffsetPointer(transferPtr, totalRead)
+                val chunkBytes = minOf(length - totalRead, maxTransferBytes)
                 val ok =
                     ReadFile(
                         hFile = handle,
                         lpBuffer = slicePtr,
-                        nNumberOfBytesToRead = (length - totalRead).toUInt(),
+                        nNumberOfBytesToRead = chunkBytes.toUInt(),
                         lpNumberOfBytesRead = readVar.ptr,
                         lpOverlapped = null,
                     )
@@ -302,14 +367,13 @@ private class Win32BlockFlashTarget(
     }
 
     override fun close() {
-        lockedVolumeHandles.forEach { volume -> CloseHandle(volume) }
-        lockedVolumeHandles.clear()
+        releaseLockedVolumeHandles(lockedVolumeHandles)
         driveHandle?.let { handle ->
-            if (rescanPartitionsOnClose) {
-                issueSimpleControlCode(handle, IOCTL_DISK_UPDATE_PROPERTIES.toUInt())
-            }
             CloseHandle(handle)
             driveHandle = null
+        }
+        if (rescanPartitionsOnClose) {
+            rescanWin32DiskPropertiesAndNotify(devicePath, diskIndex)
         }
         alignedBuffer?.let { ptr ->
             VirtualFree(ptr, 0uL, MEM_RELEASE.toUInt())
@@ -346,61 +410,6 @@ private fun interpretOffsetPointer(
 ): COpaquePointer =
     (base.reinterpret<ByteVar>() + offsetBytes)
         ?: error("Invalid pointer arithmetic offset $offsetBytes")
-
-@OptIn(ExperimentalForeignApi::class)
-private fun lockAndDismountVolume(driveLetter: String): HANDLE {
-    val volumePath = "\\\\.\\$driveLetter"
-    val handle =
-        memScoped {
-            val access = GENERIC_READ or GENERIC_WRITE.toUInt()
-            val share = (FILE_SHARE_READ or FILE_SHARE_WRITE).toUInt()
-            val h = CreateFileW(volumePath.wcstr.ptr, access, share, null, OPEN_EXISTING.toUInt(), 0u, null)
-            if (h == null || h == INVALID_HANDLE_VALUE) null else h
-        } ?: throw FlashStepException(
-            "UNMOUNT_FAILED",
-            "Unable to open volume '$volumePath' for locking (error ${GetLastError()})",
-        )
-
-    return try {
-        acquireVolumeLock(handle, volumePath)
-        dismountLockedVolume(handle, volumePath)
-        handle
-    } catch (error: Throwable) {
-        CloseHandle(handle)
-        throw error
-    }
-}
-
-@OptIn(ExperimentalForeignApi::class)
-private fun acquireVolumeLock(
-    handle: HANDLE,
-    volumePath: String,
-) {
-    for (attempt in 0 until LOCK_RETRY_ATTEMPTS) {
-        if (issueSimpleControlCode(handle, FSCTL_LOCK_VOLUME.toUInt())) return
-        if (attempt + 1 < LOCK_RETRY_ATTEMPTS) {
-            Sleep(LOCK_RETRY_DELAY_MS)
-        }
-    }
-    throw FlashStepException("UNMOUNT_FAILED", "Volume '$volumePath' is busy or in use (error ${GetLastError()})")
-}
-
-@OptIn(ExperimentalForeignApi::class)
-private fun dismountLockedVolume(
-    handle: HANDLE,
-    volumePath: String,
-) {
-    if (!issueSimpleControlCode(handle, FSCTL_DISMOUNT_VOLUME.toUInt())) {
-        throw FlashStepException("UNMOUNT_FAILED", "Failed dismounting volume '$volumePath' (error ${GetLastError()})")
-    }
-}
-
-@OptIn(ExperimentalForeignApi::class)
-private fun openWin32PhysicalDriveForWrite(devicePath: String): HANDLE =
-    openWin32PhysicalDrive(
-        devicePath = devicePath,
-        flags = FILE_FLAG_NO_BUFFERING.toUInt() or FILE_FLAG_WRITE_THROUGH,
-    )
 
 @OptIn(ExperimentalForeignApi::class)
 internal fun openWin32PhysicalDrive(
